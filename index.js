@@ -1,4 +1,4 @@
-// Mode terminal : une partie entre deux joueurs (LLM, moteur ou hasard).
+// Mode terminal : une partie entre deux joueurs (agent LLM, moteur ou hasard).
 import chalk from 'chalk'
 import path from 'path'
 import { fileURLToPath } from 'url'
@@ -44,20 +44,20 @@ async function main() {
         console.log(h(`${d.color === 'w' ? 'Blancs' : 'Noirs'} (${d.player})`))
         console.log(renderBoard(stateFromBoard(board, d.color)))
         break
+      case 'agent-step':
+        if (d.kind === 'tool') console.log(chalk.cyan('  ⟳ demande ses coups légaux à l\'arbitre'))
+        else if (d.kind === 'illegal') console.log(chalk.yellow(`  ✗ ${d.move} refusé : ${d.reason}`))
+        else if (d.kind === 'invalid') console.log(chalk.yellow('  ✗ réponse illisible'))
+        break
       case 'move': {
-        const a = d.analysis
-        if (a) {
-          const top = a.topCandidates.slice(0, 3).map(c => `${c.notation}(${c.verdict})`).join(' | ')
-          console.log(chalk.gray(`  analyse (profondeur ${a.depth}) : ${top}`))
-          if (a.threats.count > 0) {
-            console.log(chalk.yellow(`  menaces : ${a.threats.count} prise(s) adverse(s) possible(s), cases ${a.threats.targets.join(',')}`))
-          }
-        }
         const tag = d.color === 'w' ? chalk.green('o') : chalk.red('x')
-        const src = d.source === 'fallback' ? chalk.red(' [fallback]') : ''
+        const src = d.source === 'fallback' ? chalk.red(' [hasard : aucun coup légal proposé]') : ''
+        // Note de l'observateur caché (affichée au spectateur, jamais à l'agent)
         const loss = d.evalLoss >= 100 ? chalk.red(' ??') : d.evalLoss >= 40 ? chalk.yellow(' ?') : ''
-        console.log(`${tag} ${chalk.bold(d.notation)}${loss} (${d.time}s, conf: ${d.confidence})${src}`)
+        const obs = d.evalLoss >= 40 && d.best ? chalk.gray(` (observateur : ${d.best})`) : ''
+        console.log(`${tag} ${chalk.bold(d.notation)}${loss} (${d.time}s)${src}${obs}`)
         if (d.thinking) console.log(chalk.gray(`  → « ${d.thinking} »`))
+        if (d.notebook) console.log(chalk.gray(`  carnet : ${d.notebook}`))
         break
       }
       case 'reflecting':
@@ -84,7 +84,7 @@ async function main() {
 
   if (!st.aborted) {
     if (CONFIG.reflect) console.log(h('Réflexions post-partie'))
-    await recordAndReflect(game, { white, black }, { host: CONFIG.host, reflect: CONFIG.reflect, emit, signal: controller.signal })
+    await recordAndReflect(game, { white, black }, { reflect: CONFIG.reflect, emit, signal: controller.signal })
     const file = path.join(__dirname, 'games', 'parties.pdn')
     appendPDN(file, game)
     console.log(chalk.gray(`\nPartie ajoutée à ${path.relative(process.cwd(), file)}`))

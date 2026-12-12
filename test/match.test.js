@@ -9,7 +9,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dames-test-'))
 process.env.MEMORY_FILE = path.join(tmp, 'memory.json')
 
 const { createPlayer, parsePlayerSpec } = await import('../players.js')
-const { playGame, sideStats, gameFacts, GameControl } = await import('../match.js')
+const { playGame, sideStats, observableFacts, recordAndReflect, GameControl } = await import('../match.js')
 const { gameToPDN } = await import('../pdn.js')
 const { parseArgs, schedule, addToTable, eloDiff, formatTable } = await import('../tournament.js')
 const memory = await import('../memory.js')
@@ -34,26 +34,6 @@ test('langue du joueur : suffixes @en / @fr', () => {
   assert.equal(fr.memoryKey, 'gemma3:4b', 'le français garde la mémoire historique du modèle')
 })
 
-test('prompts anglais : aucun reste de français, mêmes informations', async () => {
-  const { initialPosition, legalMoves } = await import('../engine.js')
-  const { analyzePosition } = await import('../evaluator.js')
-  const { buildUserPrompt, systemPrompt } = await import('../agent.js')
-  const s = initialPosition()
-  const legal = legalMoves(s)
-  const a = analyzePosition(s, legal, { depth: 3, timeMs: 500 })
-  const en = buildUserPrompt(s, legal, a, 'unparsable JSON', 'en') + systemPrompt('w', '', 'en')
-  const fr = buildUserPrompt(s, legal, a, 'JSON non parsable', 'fr') + systemPrompt('w', '', 'fr')
-  for (const word of ['Blancs', 'Noirs', 'coup', 'excellent', 'solide', 'ouverture', 'Trait']) {
-    assert.ok(!en.includes(word), `mot français "${word}" dans le prompt anglais`)
-  }
-  assert.match(en, /White \(o = man, O = king\) to move/)
-  assert.match(en, /\[best\]/)
-  assert.match(fr, /\[excellent\]/)
-  // Mêmes coups candidats et même liste légale dans les deux langues
-  const moves = t => t.match(/\b\d{2}-\d{2}\b/g).join(' ')
-  assert.equal(moves(en.split('You are')[0]), moves(fr.split('Tu es')[0]))
-})
-
 test('une partie moteur contre hasard se termine et le moteur gagne', async () => {
   const events = []
   const game = await playGame({
@@ -68,6 +48,7 @@ test('une partie moteur contre hasard se termine et le moteur gagne', async () =
   const w = sideStats(game, 'w')
   assert.equal(w.result, 'win')
   assert.equal(w.deviations, 0, 'le moteur ne s\'écarte pas de sa propre analyse')
+  assert.equal(w.agentTurns, 0)
 })
 
 test('arrêt d\'une partie via AbortSignal', async () => {
@@ -117,17 +98,65 @@ test('joueur humain : coups soumis, coups illégaux refusés', async () => {
   assert.equal(g.history[0].source, 'human')
 })
 
-test('faits de partie et PDN', async () => {
+// Faux modèle « joueur débutant » : demande ses coups légaux, joue le premier,
+// tient un carnet, et écrit une leçon en fin de partie.
+function beginnerChat(seen) {
+  return () => async messages => {
+    seen.push(messages.map(m => m.content).join('\n'))
+    const last = messages.at(-1).content
+    if (/leçons CONCRÈTES/.test(last)) return JSON.stringify({ lessons: ['Avant de pousser un pion, vérifier la case derrière lui.'] })
+    const m = last.match(/coups légaux : ([^.]*)\./)
+    if (m) return JSON.stringify({ thinking: 'je joue le premier coup', move: m[1].split(', ')[0], notebook: `coup ${seen.length}` })
+    return JSON.stringify({ action: 'legal_moves' })
+  }
+}
+
+test('partie complète d\'un agent : carnet, observateur caché, faits observables, mémoire', async () => {
+  const seen = []
+  const agent = createPlayer('llm:fake', { searchMs: 30, chatFactory: beginnerChat(seen) })
+  const events = []
+  const game = await playGame({
+    white: agent, black: createPlayer('engine:2', { searchMs: 30 }), maxMoves: 40,
+    emit: (type, d) => events.push([type, d]),
+  })
+  const mine = game.history.filter(h => h.color === 'w')
+  assert.ok(mine.length > 3)
+  // Chaque tour non forcé : un appel d'outil puis un coup, carnet mis à jour
+  const asked = mine.filter(h => h.steps !== null)
+  assert.ok(asked.every(h => h.toolCalls === 1 && h.illegal === 0 && h.source === 'agent'))
+  assert.match(mine.at(-1).notebook, /^coup \d+/)
+  assert.ok(events.some(([t, d]) => t === 'agent-step' && d.kind === 'tool'))
+  // L'observateur a noté les coups de l'agent… sans que l'agent n'en voie rien
+  assert.ok(mine.every(h => h.rank !== null))
+  assert.ok(seen.every(t => !/score=|excellent|candidat|recommand/i.test(t)))
+  // Le carnet du coup précédent est relu au coup suivant
+  assert.ok(seen.some(t => /Ton carnet : coup \d+/.test(t)))
+
+  const st = sideStats(game, 'w')
+  assert.equal(st.agentTurns, asked.length)
+  assert.equal(st.firstTry, asked.length)
+  assert.equal(st.toolTurns, asked.length)
+
+  const facts = observableFacts(game, 'w')
+  assert.match(facts, /Matériel final/)
+  assert.ok(!/moteur|observateur|meilleur coup/.test(facts), 'les faits de l\'agent ne contiennent aucune note du moteur')
+
+  const lessons = await recordAndReflect(game, { white: agent, black: createPlayer('engine:2') })
+  assert.equal(lessons.length, 1)
+  const mem = memory.formatMemoryForPrompt({ model: 'fake' })
+  assert.match(mem, /Bilan : 1 partie/)
+  assert.match(mem, /vérifier la case derrière/)
+  const stats = memory.getStats('fake')
+  assert.equal(stats.history.length, 1)
+  assert.ok(stats.history[0].bestRate !== null, 'la progression mesurée par l\'observateur est conservée')
+})
+
+test('PDN', async () => {
   const game = await playGame({
     white: createPlayer('random'), black: createPlayer('engine:2', { searchMs: 50 }), maxMoves: 30,
   })
-  // Injecte une gaffe fictive pour vérifier le rendu
   const h = game.history.find(x => x.color === 'b')
   Object.assign(h, { evalLoss: 150, best: '19-23', rank: 2 })
-  const facts = gameFacts(game, 'b')
-  assert.match(facts, /gaffe/)
-  assert.match(facts, /19-23/)
-
   const pdn = gameToPDN(game, { date: new Date(2026, 0, 2) })
   assert.match(pdn, /\[Date "2026\.01\.02"\]/)
   assert.match(pdn, /\[White "random"\]/)
@@ -165,38 +194,32 @@ test('tournoi : arguments, calendrier, tableau', () => {
   assert.match(formatTable(table), /x\s+2\s+1\s+1\s+0\s+75%/)
 })
 
-test('mémoire : leçons par modèle, dédoublonnage, bilan', () => {
+test('mémoire : leçons par agent, dédoublonnage, bilan, langues séparées', () => {
   const a = memory.addLesson({ model: 'm1', color: 'w', result: 'loss', lesson: 'Ne pas avancer le pion 27 quand la case 22 est attaquée par une rafle.' })
   assert.equal(a.added, true)
   const b = memory.addLesson({ model: 'm1', color: 'b', result: 'loss', lesson: 'Ne jamais avancer le pion 27 si la case 22 est attaquée par une rafle !' })
   assert.equal(b.added, false, 'leçon quasi identique : renforcée, pas ajoutée')
   assert.equal(b.reinforced.reinforced, 2)
   memory.addLesson({ model: 'm2', color: 'b', result: 'win', lesson: 'Échanger quand on a un pion de plus simplifie la finale.' })
-
-  const { own, other } = memory.recentLessons({ model: 'm1', color: 'w' })
-  assert.equal(own.length, 1)
-  assert.equal(other.length, 1)
-  assert.equal(other[0].model, 'm2')
-
-  // Variante anglaise : mémoire séparée, et pas de leçons françaises d'autres modèles
   memory.addLesson({ model: 'm1@en', lang: 'en', color: 'w', result: 'win', lesson: 'Trade pieces when a man ahead.' })
-  const en = memory.recentLessons({ model: 'm1@en', color: 'w', lang: 'en' })
-  assert.equal(en.own.length, 1)
-  assert.equal(en.other.length, 0)
-  assert.match(memory.formatLessonsForPrompt({ model: 'm1@en', color: 'w', lang: 'en' }), /^ACCUMULATED EXPERIENCE:/)
 
-  memory.recordGameStats('m1', { result: 'loss', moves: 40, fallbacks: 1, deviations: 10, evalLossSum: 800, blunders: 3 })
-  const prompt = memory.formatLessonsForPrompt({ model: 'm1', color: 'w' })
-  assert.match(prompt, /1 partie/)
-  assert.match(prompt, /25 %/)
-  assert.match(prompt, /retenue 2×/)
-  assert.match(prompt, /fais davantage confiance/)
-  assert.equal(memory.formatLessonsForPrompt({ model: 'inconnu', color: 'w' }).includes('TON BILAN'), false)
+  assert.equal(memory.lessonsFor('m1').length, 1, 'un agent ne voit que ses propres leçons')
+  assert.equal(memory.lessonsFor('m1@en').length, 1)
+
+  memory.recordGameStats('m1', { result: 'loss', agentTurns: 40, illegal: 12, fallbacks: 1, moves: 40, best: 10, evalLossSum: 2000, blunders: 3 })
+  const fr = memory.formatMemoryForPrompt({ model: 'm1' })
+  assert.match(fr, /^TA MÉMOIRE/)
+  assert.match(fr, /Bilan : 1 partie\(s\) — 0 victoire\(s\), 0 nulle\(s\), 1 défaite/)
+  assert.match(fr, /30 % des tours/)
+  assert.match(fr, /constatée 2×/)
+  assert.ok(!/gaffe|meilleur|moteur/i.test(fr), 'les notes de l\'observateur ne sont pas montrées')
+  assert.match(memory.formatMemoryForPrompt({ model: 'm1@en', lang: 'en' }), /^YOUR MEMORY/)
+  assert.equal(memory.formatMemoryForPrompt({ model: 'inconnu' }), '')
 })
 
-test('mémoire : migration du format v1', () => {
+test('mémoire : migration des anciens formats', () => {
   fs.writeFileSync(process.env.MEMORY_FILE, JSON.stringify({ lessons: [{ ts: '2026-01-01T00:00:00Z', color: 'w', model: 'm1', result: 'win', lesson: 'Ancienne leçon conservée.' }] }))
-  const { own } = memory.recentLessons({ model: 'm1', color: 'w' })
+  const own = memory.lessonsFor('m1')
   assert.equal(own.length, 1)
   assert.equal(own[0].reinforced, 1)
 })

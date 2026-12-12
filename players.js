@@ -1,12 +1,19 @@
 // Types de joueurs, tous interchangeables dans la boucle de partie :
-//   llm:<modèle>  (ou simplement <modèle>) — LLM Ollama guidé par l'analyse
-//                 suffixe @en / @fr pour la langue du dialogue (défaut : français)
-//   engine[:N]    — moteur alpha-beta seul, profondeur N (défaut 6)
-//   random        — coup légal au hasard (référence basse)
-//   human         — coups saisis depuis l'interface web
+//   llm:<modèle>[@en|@fr]  (ou <modèle>) — agent autonome : règles + plateau + carnet + mémoire
+//   engine[:N]             — moteur alpha-beta, profondeur N (défaut 6) : adversaire de référence
+//   random                 — coup légal au hasard (référence basse)
+//   human                  — coups saisis depuis l'interface web
+//
+// Chaque joueur expose :
+//   label, kind
+//   analysisOpts  → si présent, la boucle calcule l'avis du moteur sur ses coups.
+//                   Pour un agent, c'est un OBSERVATEUR CACHÉ : statistiques seulement,
+//                   jamais transmis à l'agent.
+//   usesAnalysis  → la boucle lui transmet cette analyse (seul le joueur "engine")
+//   startGame({ color }), choose({ state, legal, color, history, analysis, emit, signal })
 import { moveNotation, rcToNum } from './engine.js'
-import { chooseMove, systemPrompt } from './agent.js'
-import { formatLessonsForPrompt } from './memory.js'
+import { playTurn, ollamaChat, systemPrompt } from './agent.js'
+import { formatMemoryForPrompt } from './memory.js'
 
 export const DEFAULT_DEPTH = 6
 export const DEFAULT_SEARCH_MS = 1000
@@ -27,34 +34,31 @@ export function parsePlayerSpec(spec) {
   if (!model) throw new Error(`joueur invalide : "${spec}"`)
   return {
     kind: 'llm', model, lang,
-    // Le suffixe n'apparaît que s'il a été demandé (compatibilité, et lisibilité des A/B)
+    // Le suffixe n'apparaît que s'il a été demandé (lisibilité des A/B)
     label: `llm:${model}${langMatch ? '@' + lang : ''}`,
     // Clé mémoire : leçons et bilans séparés par langue
     memoryKey: lang === 'en' ? `${model}@en` : model,
   }
 }
 
-// Chaque joueur expose :
-//   label, kind, analysisOpts (null = pas besoin d'analyse),
-//   startGame({ color })  — appelé une fois en début de partie
-//   choose({ state, legal, color, analysis, emit, signal }) → { move, thinking, confidence, source }
-export function createPlayer(spec, { host, searchMs = DEFAULT_SEARCH_MS, useMemory = true } = {}) {
+// `chatFactory(signal)` remplace l'appel à Ollama (tests, autres fournisseurs)
+export function createPlayer(spec, { host, searchMs = DEFAULT_SEARCH_MS, useMemory = true, observe = true, chatFactory = null } = {}) {
   const p = parsePlayerSpec(spec)
+  const observerOpts = { depth: DEFAULT_DEPTH, timeMs: searchMs }
 
   if (p.kind === 'random') {
     return {
-      ...p,
-      analysisOpts: null,
+      ...p, usesAnalysis: false, analysisOpts: null,
       startGame() {},
       async choose({ legal }) {
-        return { move: legal[Math.floor(Math.random() * legal.length)], thinking: '', confidence: 'low', source: 'random' }
+        return { move: legal[Math.floor(Math.random() * legal.length)], thinking: '', source: 'random' }
       },
     }
   }
 
   if (p.kind === 'engine') {
     return {
-      ...p,
+      ...p, usesAnalysis: true,
       analysisOpts: { depth: p.depth, timeMs: Math.max(searchMs, 200) * (p.depth > DEFAULT_DEPTH ? 3 : 1) },
       startGame() {},
       async choose({ analysis }) {
@@ -65,41 +69,44 @@ export function createPlayer(spec, { host, searchMs = DEFAULT_SEARCH_MS, useMemo
         return {
           move: best.move,
           thinking: best.line.length > 1 ? `suite calculée : ${best.line.join(' ')}` : '',
-          confidence: 'high',
           source: 'engine',
         }
       },
     }
   }
 
-  if (p.kind === 'human') return createHumanPlayer(p, searchMs)
+  if (p.kind === 'human') return createHumanPlayer(p, observerOpts)
 
-  // LLM
+  // Agent LLM autonome : son carnet vit le temps d'une partie
   let system = ''
+  let notebook = ''
   return {
-    ...p,
-    analysisOpts: { depth: DEFAULT_DEPTH, timeMs: searchMs },
+    ...p, usesAnalysis: false, analysisOpts: observe ? observerOpts : null,
+    get notebook() { return notebook },
     startGame({ color }) {
-      // Les leçons ne changent pas pendant une partie : prompt système calculé une fois
-      const lessons = useMemory ? formatLessonsForPrompt({ model: p.memoryKey, color, lang: p.lang }) : ''
-      system = systemPrompt(color, lessons, p.lang)
+      notebook = ''
+      const memory = useMemory ? formatMemoryForPrompt({ model: p.memoryKey, lang: p.lang }) : ''
+      system = systemPrompt(color, memory, p.lang)
     },
-    async choose({ state, legal, color, analysis, signal }) {
-      // Coup unique (prise forcée) : inutile d'interroger le modèle
-      if (legal.length === 1) return { move: legal[0], thinking: '', confidence: 'high', source: 'forced' }
+    async choose({ state, legal, color, history, emit, signal }) {
       if (!system) this.startGame({ color })
-      return chooseMove({ model: p.model, host, state, legal, analysis, system, signal, lang: p.lang })
+      const result = await playTurn({
+        chat: this.chat(signal),
+        system, lang: p.lang, state, legal, history, notebook, color, signal, host,
+        onStep: (kind, detail) => emit('agent-step', { color, kind, ...detail }),
+      })
+      notebook = result.notebook
+      return result
     },
+    chat(signal) { return chatFactory ? chatFactory(signal) : ollamaChat({ model: p.model, host, signal }) },
   }
 }
 
 // Joueur humain : la partie attend qu'un coup soit soumis via submit().
-function createHumanPlayer(p, searchMs) {
+function createHumanPlayer(p, observerOpts) {
   let pending = null
   return {
-    ...p,
-    // L'analyse sert à afficher l'avis du moteur après coup (et aux statistiques)
-    analysisOpts: { depth: DEFAULT_DEPTH, timeMs: searchMs },
+    ...p, usesAnalysis: false, analysisOpts: observerOpts,
     startGame() {},
     get waiting() { return pending !== null },
     choose({ legal, color, emit, signal }) {
@@ -122,7 +129,7 @@ function createHumanPlayer(p, searchMs) {
       if (!pending) return 'ce n\'est pas à vous de jouer'
       const move = pending.legal.find(m => moveNotation(m) === notation)
       if (!move) return `coup illégal : ${notation}`
-      pending.resolve({ move, thinking: '', confidence: 'high', source: 'human' })
+      pending.resolve({ move, thinking: '', source: 'human' })
       return null
     },
   }

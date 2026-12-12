@@ -126,6 +126,16 @@
   .choices { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
   .choices button { background: var(--panel-3); color: var(--text); border: 1px solid #555; border-radius: 4px; padding: 3px 6px; font-family: monospace; cursor: pointer; }
   .move-row .mark { font-weight: 700; }
+  .notebooks { background: var(--panel-2); border-radius: 6px; padding: 8px 10px; font-size: 12px; }
+  .notebook { display: flex; gap: 8px; align-items: baseline; padding: 3px 0; color: var(--muted); font-style: italic; line-height: 1.4; }
+  .notebook .dot { flex: none; width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+  .notebook .dot.w { background: var(--white-piece); }
+  .notebook .dot.b { background: var(--black-piece); border: 1px solid #555; }
+  .hint { text-transform: none; letter-spacing: 0; color: #666; }
+  .move-row .badge { font-size: 10px; padding: 1px 4px; border-radius: 2px; margin-left: 6px; }
+  .move-row .badge.tool { background: rgba(74,158,255,0.18); color: #7aa8ff; }
+  .move-row .badge.illegal { background: rgba(255,157,58,0.18); color: var(--warn); }
+  .move-row .refusals { color: var(--warn); font-size: 10px; padding-left: 34px; margin-top: 2px; }
   .move-row .mark.q { color: var(--warn); }
   .move-row .mark.qq { color: var(--bad); }
   .move-row .src { font-size: 10px; color: var(--muted); margin-left: 6px; }
@@ -218,7 +228,7 @@
 <body>
 <div class="wrap">
   <div>
-    <h1>Dames internationales <span class="sub">joueurs LLM aguerris</span></h1>
+    <h1>Dames internationales <span class="sub">agents LLM autonomes</span></h1>
     <div class="board-wrap">
       <div class="ranks" id="ranks"></div>
       <div class="board" id="board"></div>
@@ -231,7 +241,7 @@
       <div class="setup">
         <span>Blancs</span><select id="sel-w"></select>
         <span>Noirs</span><select id="sel-b"></select>
-        <label class="check"><input type="checkbox" id="reflect" checked /> Leçons post-partie (mémoire des LLM)</label>
+        <label class="check"><input type="checkbox" id="reflect" checked /> Leçons de fin de partie (mémoire des agents)</label>
       </div>
       <button id="start">Lancer une partie</button>
       <div class="row">
@@ -256,7 +266,13 @@
 
     <div class="status" id="status">Prêt à démarrer.</div>
 
-    <div class="section-head">Analyse du coup en cours</div>
+    <div class="section-head">Carnets des agents</div>
+    <div class="notebooks">
+      <div class="notebook"><span class="dot b"></span><span id="nb-b">—</span></div>
+      <div class="notebook"><span class="dot w"></span><span id="nb-w">—</span></div>
+    </div>
+
+    <div class="section-head">Avis de l'observateur <span class="hint">(moteur — invisible pour les agents)</span></div>
     <div class="analysis" id="analysis">
       <div class="analysis-row"><span class="label">Phase</span><span id="a-phase">—</span></div>
       <div class="analysis-row"><span class="label">Éval. statique</span><span id="a-score">—</span></div>
@@ -426,25 +442,29 @@
     }
   }
 
-  const SOURCES = { fallback: '[fallback]', engine: 'moteur', random: 'hasard', human: 'humain', forced: 'forcé' }
+  const SOURCES = { fallback: '[hasard : aucun coup légal proposé]', engine: 'moteur', random: 'hasard', human: 'humain' }
+  let refusals = []   // coups refusés par l'arbitre pendant le tour en cours
 
   function renderMove(msg) {
     const row = document.createElement('div')
     row.className = 'move-row'
     const mark = msg.evalLoss >= 100 ? '<span class="mark qq">??</span>' : msg.evalLoss >= 40 ? '<span class="mark q">?</span>' : ''
-    const best = msg.evalLoss >= 40 && msg.best ? `<span class="best">moteur : ${msg.best}</span>` : ''
+    const best = msg.evalLoss >= 40 && msg.best ? `<span class="best">observateur : ${msg.best}</span>` : ''
     const src = SOURCES[msg.source]
-      ? `<span class="${msg.source === 'fallback' ? 'fallback' : 'src'}">${SOURCES[msg.source]}</span>`
-      : `<span class="conf ${msg.confidence}">${msg.confidence}</span>`
+      ? `<span class="${msg.source === 'fallback' ? 'fallback' : 'src'}">${SOURCES[msg.source]}</span>` : ''
+    const badges = (msg.toolCalls ? `<span class="badge tool">coups légaux demandés</span>` : '') +
+      (msg.illegal ? `<span class="badge illegal">${msg.illegal} refusé(s)</span>` : '')
     row.innerHTML =
       `<div class="head">` +
         `<span class="n">${msg.moveNumber}.</span>` +
         `<span class="side">${msg.color === 'w' ? '○' : '●'}</span>` +
         `<span class="not">${msg.notation}</span>${mark}` +
-        src + best +
+        src + badges + best +
         `<span class="t">${msg.time}s</span>` +
       `</div>` +
+      (refusals.length ? `<div class="refusals">${refusals.map(r => `✗ ${escapeHtml(r.move)} : ${escapeHtml(r.reason)}`).join('<br>')}</div>` : '') +
       (msg.thinking ? `<div class="thought">« ${escapeHtml(msg.thinking)} »</div>` : '')
+    refusals = []
     movesEl.appendChild(row)
     movesEl.scrollTop = movesEl.scrollHeight
   }
@@ -470,7 +490,7 @@
   const LABELS = { human: 'Humain (vous)', random: 'Hasard (référence)' }
   const labelOf = s => LABELS[s]
     || (s.startsWith('engine:') ? `Moteur seul, profondeur ${s.slice(7)}`
-    : s.replace(/^llm:/, 'LLM · ').replace(/@en$/, ' (dialogue en anglais)').replace(/@fr$/, ''))
+    : s.replace(/^llm:/, 'Agent · ').replace(/@en$/, ' (en anglais)').replace(/@fr$/, ''))
 
   async function loadPlayers() {
     let data = { builtin: ['human', 'engine:6', 'random'], models: [], defaults: {} }
@@ -513,6 +533,9 @@
   startBtn.onclick = () => {
     movesEl.innerHTML = ''
     lessonsWrap.innerHTML = ''
+    refusals = []
+    $('nb-w').textContent = '—'
+    $('nb-b').textContent = '—'
     lastMove = null
     currentBoard = initialBoard()
     renderAnalysis(null)
@@ -549,15 +572,25 @@
           selectedFrom = null
           render()
           break
+        case 'agent-step':
+          statusEl.className = 'status thinking'
+          if (msg.kind === 'tool') statusEl.textContent = `${sideName(msg.color)} demande ses coups légaux à l'arbitre…`
+          else if (msg.kind === 'invalid') statusEl.textContent = `${sideName(msg.color)} : réponse illisible, l'arbitre redemande…`
+          else if (msg.kind === 'illegal') {
+            refusals.push({ move: msg.move, reason: msg.reason })
+            statusEl.textContent = `${sideName(msg.color)} : ${msg.move} refusé — ${msg.reason}`
+          }
+          break
         case 'move':
           statusEl.className = 'status'
           statusEl.textContent = `Coup ${msg.moveNumber} — ${sideName(msg.color)} : ${msg.notation} (${msg.time}s)` +
-            (msg.evalLoss >= 40 ? ` — le moteur préférait ${msg.best}` : '')
+            (msg.evalLoss >= 40 ? ` — l'observateur préférait ${msg.best}` : '')
+          if (msg.notebook !== null && msg.notebook !== undefined) $('nb-' + msg.color).textContent = msg.notebook || '(vide)'
           renderAnalysis(msg.analysis, msg.notation)
           renderMove(msg)
           break
         case 'reflecting':
-          statusEl.textContent = `Réflexion post-partie — ${msg.player} écrit sa leçon…`
+          statusEl.textContent = `Fin de partie — ${msg.player} relit sa partie et écrit ses leçons…`
           break
         case 'lesson':
           addLesson(msg)

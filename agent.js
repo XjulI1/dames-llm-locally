@@ -1,19 +1,27 @@
-// Agent LLM enrichi : le modèle reçoit une analyse tactique pré-calculée
-// (menaces, opportunités, coups classés par recherche alpha-beta) et doit
-// choisir parmi des options annotées en exprimant son raisonnement.
-// Les textes envoyés au modèle sont dans prompts.js (français ou anglais).
+// Agent joueur : un LLM qui ne connaît que les règles, le plateau, l'historique
+// de la partie, son carnet et sa mémoire. Aucun moteur ne l'aide.
+//
+// Protocole d'un tour (JSON, compatible avec tous les modèles Ollama) :
+//   {"action": "legal_moves"}                               → l'arbitre donne la liste
+//   {"thinking": "...", "move": "32-28", "notebook": "..."} → l'arbitre valide ou refuse
+// Un coup refusé est expliqué ; l'agent rejoue. Au bout de `maxSteps` échanges sans
+// coup légal, l'arbitre joue un coup légal AU HASARD (jamais un coup de moteur).
 import { Ollama } from 'ollama'
-import { moveNotation, parseMove, renderBoard } from './engine.js'
-import { countMaterial } from './evaluator.js'
-import { text } from './prompts.js'
+import { moveNotation } from './engine.js'
+import { judgeMove } from './arbiter.js'
+import { text, agentBoard } from './prompts.js'
 
 // Les modèles "thinking" (qwen3, deepseek-r1…) peuvent réfléchir plusieurs minutes
-// par coup. Le choix se fait parmi des candidats déjà analysés : on coupe ce mode
-// par défaut (THINK=1 pour le réactiver). Ignoré par les modèles sans ce mode.
+// par coup : désactivé par défaut (THINK=1 pour l'activer).
 const THINK = process.env.THINK === '1'
+// Taille du contexte : un tour tient en ~3 000 tokens ; 8192 laisse de la marge
+// pour les échanges avec l'arbitre sans gonfler la mémoire (16 Go).
+const NUM_CTX = Number(process.env.NUM_CTX) || 8192
+
+export const MAX_STEPS = 8
 
 // Ollama injoignable (serveur arrêté, redémarrage…) : ce n'est pas une erreur du
-// modèle, on ne doit pas la masquer par un fallback qui fausserait les mesures.
+// modèle, on ne doit pas la masquer par un coup au hasard qui fausserait les mesures.
 export class OllamaUnavailableError extends Error {
   constructor(host, cause) {
     super(`Ollama injoignable (${host || 'http://127.0.0.1:11434'}) : ${cause}. Vérifiez qu'Ollama est lancé.`)
@@ -35,120 +43,154 @@ export function ollamaClient(host, signal) {
   })
 }
 
-export function systemPrompt(color, lessonsText = '', lang = 'fr') {
-  return text(lang).system(color, lessonsText)
-}
-
-export function buildUserPrompt(state, legal, analysis, previousError = null, lang = 'fr') {
-  const T = text(lang)
-  const { ranked, threats, opportunities, phase, staticScore } = analysis
-
-  const threatLines = threats.captures.length === 0
-    ? T.noThreat
-    : T.threats(
-        threats.captures.slice(0, 6).map(moveNotation).join(', '),
-        threats.captures.length > 6,
-        threats.targets.join(', '),
-        threats.worst,
-      )
-  const oppLines = opportunities.captures.length === 0
-    ? T.noCapture
-    : T.captures(opportunities.captures.length, opportunities.maxLen)
-
-  return T.user({
-    phase: T.phase(phase),
-    board: renderBoard(state, lang),
-    mat: countMaterial(state),
-    staticScore,
-    us: T.side(state.turn),
-    threatLines,
-    oppLines,
-    depth: ranked.depth,
-    candidates: ranked.slice(0, 6).map((r, i) => T.candidate(i, r, lang)).join('\n'),
-    legal: legal.map(moveNotation).join(', '),
-    errBlock: previousError ? T.error(previousError) : '',
-  })
-}
-
-export async function chooseMove({ model, host, state, legal, analysis, system, signal, lang = 'fr', retries = 3 }) {
+// Fonction d'appel au modèle : (messages, temperature) → texte. Injectable pour les tests.
+export function ollamaChat({ model, host, signal }) {
   const client = ollamaClient(host, signal)
-  let lastErr = null
-  for (let attempt = 0; attempt < retries; attempt++) {
+  return async (messages, temperature = 0.6) => {
+    const res = await client.chat({
+      model, messages, format: 'json', think: THINK,
+      options: { temperature, num_ctx: NUM_CTX },
+    })
+    return res.message?.content ?? ''
+  }
+}
+
+export function systemPrompt(color, memoryText = '', lang = 'fr') {
+  return text(lang).system(color, memoryText)
+}
+
+// Historique lisible : "12. 32-28 19-23 13. 38-32 …" (les 24 derniers demi-coups)
+export function formatHistory(history, limit = 24) {
+  const parts = []
+  for (const h of history.slice(-limit)) {
+    if (h.color === 'w') parts.push(`${h.moveNumber}. ${h.pdn}`)
+    else parts.push(parts.length === 0 ? `${h.moveNumber}... ${h.pdn}` : h.pdn)
+  }
+  return parts.join(' ')
+}
+
+// Ce qu'un joueur constate par lui-même depuis son dernier coup
+export function observedSince(history, color, lang = 'fr') {
+  const O = text(lang).observed
+  let mine = -1
+  for (let i = history.length - 1; i >= 0; i--) if (history[i].color === color) { mine = i; break }
+  if (mine < 0) return ''
+  const out = []
+  const my = history[mine]
+  if (my.captured > 0) out.push(O.tookPieces(my.captured))
+  if (my.promoted) out.push(O.promoted)
+  for (const h of history.slice(mine + 1)) {
+    if (h.captured > 0) out.push(O.lostPieces(h.captured, h.capturedSquares.join(', ')))
+    if (h.promoted) out.push(O.oppPromoted)
+  }
+  return out.length ? out.join(' ') : O.quiet
+}
+
+export function parseReply(s) {
+  if (!s) return null
+  try { return JSON.parse(s) } catch {}
+  const m = s.match(/\{[\s\S]*\}/)
+  if (m) { try { return JSON.parse(m[0]) } catch {} }
+  return null
+}
+
+// Joue un tour complet. `onStep(kind, detail)` signale chaque échange (pour l'interface).
+export async function playTurn({
+  chat, system, lang = 'fr', state, legal, history, notebook, color,
+  maxSteps = MAX_STEPS, onStep = () => {}, signal = null, host = null,
+}) {
+  const T = text(lang)
+  const last = history.at(-1)
+  const messages = [
+    { role: 'system', content: system },
+    {
+      role: 'user',
+      content: T.turn({
+        color,
+        moveNumber: state.moveNumber,
+        board: agentBoard(state, lang),
+        history: formatHistory(history),
+        lastMove: last && last.color !== color ? last.pdn : null,
+        observed: observedSince(history, color, lang),
+        notebook,
+      }),
+    },
+  ]
+  const stats = { steps: 0, toolCalls: 0, illegal: 0, invalid: 0, illegalReasons: [] }
+  let connectionFailures = 0
+
+  for (let step = 0; step < maxSteps; step++) {
     if (signal?.aborted) break
+    let raw
     try {
-      const res = await client.chat({
-        model,
-        messages: [
-          { role: 'system', content: system },
-          { role: 'user', content: buildUserPrompt(state, legal, analysis, lastErr, lang) },
-        ],
-        format: 'json',
-        think: THINK,
-        options: { temperature: 0.4 + attempt * 0.2 },
-      })
-      const parsed = safeParse(res.message?.content ?? '')
-      const E = text(lang).errors
-      if (!parsed) { lastErr = E.json; continue }
-      if (typeof parsed.move !== 'string') { lastErr = E.field; continue }
-      const found = parseMove(parsed.move, legal)
-      if (!found) { lastErr = E.illegal(parsed.move); continue }
-      return {
-        move: found,
-        thinking: String(parsed.thinking || '').slice(0, 400),
-        confidence: ['low', 'medium', 'high'].includes(parsed.confidence) ? parsed.confidence : 'medium',
-        source: 'model',
-        attempts: attempt + 1,
-      }
+      raw = await chat(messages, 0.6 + Math.min(step, 4) * 0.05)
     } catch (err) {
       if (signal?.aborted) break
       if (isConnectionError(err)) {
         // Laisse une chance à un redémarrage rapide, puis abandonne la partie
-        if (attempt === retries - 1) throw new OllamaUnavailableError(host, err.cause?.code || err.message)
+        if (++connectionFailures >= 3) throw new OllamaUnavailableError(host, err.cause?.code || err.message)
+        step--
         await new Promise(r => setTimeout(r, 2000))
         continue
       }
-      lastErr = err.message
-      console.error(`[${model}] Ollama erreur (tentative ${attempt + 1}) :`, err.message)
+      throw err
+    }
+    stats.steps++
+    messages.push({ role: 'assistant', content: raw })
+    const reply = parseReply(raw)
+
+    if (reply && reply.action === 'legal_moves' && typeof reply.move !== 'string') {
+      stats.toolCalls++
+      onStep('tool', {})
+      messages.push({ role: 'user', content: T.legalMoves(legal.map(moveNotation).join(', ')) })
+      continue
+    }
+    if (!reply || typeof reply.move !== 'string') {
+      stats.invalid++
+      onStep('invalid', {})
+      messages.push({ role: 'user', content: T.invalidJson })
+      continue
+    }
+    const verdict = judgeMove(state, reply.move, legal)
+    if (!verdict.ok) {
+      stats.illegal++
+      stats.illegalReasons.push(verdict.code)
+      const why = typeof T.why[verdict.code] === 'function' ? T.why[verdict.code](verdict) : T.why[verdict.code]
+      onStep('illegal', { move: reply.move, reason: why })
+      messages.push({ role: 'user', content: T.refused(reply.move, why) })
+      continue
+    }
+    return {
+      move: verdict.move,
+      thinking: String(reply.thinking || '').slice(0, 500),
+      notebook: String(reply.notebook ?? notebook ?? '').slice(0, 400),
+      source: 'agent',
+      ...stats,
     }
   }
 
-  // Fallback : meilleur coup de la recherche (pas du hasard)
+  // L'agent n'a pas trouvé de coup légal : l'arbitre joue au hasard
   return {
-    move: analysis.ranked[0].move,
-    thinking: `(fallback moteur — le modèle n'a pas répondu correctement : ${lastErr})`,
-    confidence: 'low',
+    move: legal[Math.floor(Math.random() * legal.length)],
+    thinking: '(aucun coup légal proposé — coup joué au hasard par l\'arbitre)',
+    notebook: notebook || '',
     source: 'fallback',
-    attempts: retries,
+    ...stats,
   }
 }
 
-// Leçon de fin de partie, ancrée sur les faits mesurés pendant la partie.
-export async function postGameReflection({ model, host, color, result, history, finalState, facts, signal, lang = 'fr' }) {
-  const client = ollamaClient(host, signal)
-  const hist = history
-    .filter(h => h.color === color)
-    .slice(-15)
-    .map(h => `${h.moveNumber}. ${h.notation} — ${h.thinking || ''}`)
-    .join('\n')
-
-  const prompt = text(lang).reflection({ result, color, facts, hist, board: renderBoard(finalState, lang) })
-
+// Fin de partie : l'agent relit sa partie et écrit 1 à 3 leçons.
+export async function postGameReflection({ chat, lang = 'fr', color, result, reason, facts, notebook, moves, signal }) {
+  const prompt = text(lang).reflection({ color, result, reason, facts, notebook, moves })
   try {
-    const res = await client.chat({
-      model,
-      messages: [{ role: 'user', content: prompt }],
-      format: 'json',
-      think: THINK,
-      options: { temperature: 0.5 },
-    })
-    const parsed = safeParse(res.message?.content ?? '')
-    if (parsed && typeof parsed.lesson === 'string' && parsed.lesson.trim()) {
-      return parsed.lesson.trim().slice(0, 300)
-    }
+    const parsed = parseReply(await chat([{ role: 'user', content: prompt }], 0.5))
+    const list = Array.isArray(parsed?.lessons) ? parsed.lessons
+      : typeof parsed?.lesson === 'string' ? [parsed.lesson] : []
+    return list.filter(l => typeof l === 'string' && l.trim()).map(l => l.trim().slice(0, 240)).slice(0, 3)
   } catch (e) {
-    if (!signal?.aborted) console.error(`[${model}] réflexion post-partie échouée :`, e.message)
+    if (!signal?.aborted) console.error('réflexion post-partie échouée :', e.message)
+    return []
   }
-  return null
 }
 
 export async function listModels(host) {
@@ -158,12 +200,4 @@ export async function listModels(host) {
   } catch {
     return []
   }
-}
-
-function safeParse(s) {
-  if (!s) return null
-  try { return JSON.parse(s) } catch {}
-  const m = s.match(/\{[\s\S]*\}/)
-  if (m) { try { return JSON.parse(m[0]) } catch {} }
-  return null
 }

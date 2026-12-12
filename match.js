@@ -1,16 +1,20 @@
 // Boucle de partie commune au mode terminal, au serveur web et au tournoi.
 // Tout passe par des événements `emit(type, data)` : chaque interface
 // décide comment les afficher.
+//
+// Le moteur n'est ici qu'un OBSERVATEUR : il note chaque coup (écart au meilleur
+// coup, gaffes) pour les statistiques. Ces notes ne sont jamais montrées aux agents,
+// ni pendant la partie, ni dans leur mémoire.
 import {
   initialPosition, parseFEN, toFEN, legalMoves, applyMove, isGameOver,
-  materialCount, moveNotation, shortNotation, positionKey,
+  materialCount, moveNotation, shortNotation, positionKey, rcToNum, isKing,
 } from './engine.js'
 import { analyzePosition, summarizeAnalysis, WIN } from './evaluator.js'
-import { postGameReflection } from './agent.js'
+import { postGameReflection, formatHistory } from './agent.js'
 import { addLesson, recordGameStats } from './memory.js'
 import { text } from './prompts.js'
 
-export const BLUNDER_LOSS = 100   // un coup qui coûte ≥ 1 pion selon le moteur
+export const BLUNDER_LOSS = 100   // un coup qui coûte ≥ 1 pion selon l'observateur
 
 // Pause / reprise / pas à pas
 export class GameControl {
@@ -53,10 +57,11 @@ export async function playGame({
   emit('init', { white: white.label, black: black.label, fen: fen0 })
   emit('state', { board: state.board, turn: state.turn, moveNumber: state.moveNumber, material: materialCount(state) })
 
+  const abortedStatus = { over: true, winner: null, aborted: true, reason: 'partie interrompue' }
   let status = null
   for (let ply = 0; ply < maxMoves * 2; ply++) {
     if (control) await control.waitTurn(signal)
-    if (signal?.aborted) { status = { over: true, winner: null, aborted: true, reason: 'partie interrompue' }; break }
+    if (signal?.aborted) { status = abortedStatus; break }
 
     const legal = legalMoves(state)
     const s = isGameOver(state, { positionHistory: positions, legal })
@@ -69,24 +74,31 @@ export async function playGame({
 
     const t0 = Date.now()
     const analysis = player.analysisOpts ? analyzePosition(state, legal, player.analysisOpts) : null
+    const tAnalysis = Date.now() - t0
     let result
     try {
-      result = await player.choose({ state, legal, color, analysis, emit, signal })
+      result = await player.choose({
+        state, legal, color, history, emit, signal,
+        analysis: player.usesAnalysis ? analysis : null,   // un agent ne la reçoit jamais
+      })
     } catch (e) {
-      if (signal?.aborted) { status = { over: true, winner: null, aborted: true, reason: 'partie interrompue' }; break }
+      if (signal?.aborted) { status = abortedStatus; break }
       throw e
     }
-    const time = ((Date.now() - t0) / 1000).toFixed(1)
+    // Temps de décision du joueur seul (hors observateur)
+    const time = ((Date.now() - t0 - (player.usesAnalysis ? 0 : tAnalysis)) / 1000).toFixed(1)
     const move = result.move
     const notation = moveNotation(move)
+    const [fr, fc] = move.path[0]
+    const [tr, tc] = move.path.at(-1)
+    const promoted = !isKing(state.board[fr][fc]) && (color === 'w' ? tr === 0 : tr === 9)
 
-    // Écart au moteur : rang du coup joué et perte d'évaluation estimée
+    // Note de l'observateur : rang du coup joué et perte d'évaluation estimée
     let rank = null, evalLoss = null, best = null
     if (analysis) {
       const ranked = analysis.ranked
       const chosen = ranked.find(r => r.notation === notation)
-      // Rang = nombre de coups strictement meilleurs (les égalités ne sont pas des écarts)
-      rank = ranked.filter(r => r.score > chosen.score).length
+      rank = ranked.filter(r => r.score > chosen.score).length // les égalités ne sont pas des écarts
       best = ranked[0].notation
       evalLoss = Math.max(0, clampScore(ranked[0].score) - clampScore(chosen.score))
     }
@@ -99,13 +111,20 @@ export async function playGame({
       notation,
       pdn: shortNotation(move, legal),
       captured: move.captured.length,
+      capturedSquares: move.captured.map(([r, c]) => rcToNum(r, c)),
+      promoted,
       thinking: result.thinking,
-      confidence: result.confidence,
+      notebook: result.notebook ?? null,
       source: result.source,
       time,
-      rank, evalLoss, best,
       forced: legal.length === 1,
-      attempts: result.attempts ?? null,   // appels au LLM pour obtenir ce coup (1 = valide du premier coup)
+      // Agent : échanges du tour
+      steps: result.steps ?? null,
+      toolCalls: result.toolCalls ?? 0,
+      illegal: result.illegal ?? 0,
+      invalid: result.invalid ?? 0,
+      // Observateur caché
+      rank, evalLoss, best,
     }
     history.push(record)
     emit('move', { ...record, analysis: analysis ? summarizeAnalysis(analysis) : null })
@@ -117,7 +136,7 @@ export async function playGame({
       turn: state.turn,
       moveNumber: state.moveNumber,
       material: materialCount(state),
-      lastMove: { from: move.path[0], to: move.path[move.path.length - 1], captured: move.captured },
+      lastMove: { from: move.path[0], to: move.path.at(-1), captured: move.captured },
     })
   }
 
@@ -132,48 +151,62 @@ export function resultFor(status, color) {
   return 'loss'
 }
 
-// Statistiques d'un camp sur une partie (coups non forcés uniquement)
+// Statistiques d'un camp sur une partie
 export function sideStats(game, color) {
-  const mine = game.history.filter(h => h.color === color && !h.forced)
-  const measured = mine.filter(h => h.rank !== null)
+  const all = game.history.filter(h => h.color === color)
+  const free = all.filter(h => !h.forced)
+  const measured = free.filter(h => h.rank !== null)
   const deviations = measured.filter(h => h.rank > 0)
+  const asked = all.filter(h => h.steps !== null)   // tours où un agent a été interrogé
   return {
     result: resultFor(game.status, color),
+    turns: all.length,
+    // Agent
+    agentTurns: asked.length,
+    fallbacks: all.filter(h => h.source === 'fallback').length,
+    illegal: all.reduce((s, h) => s + h.illegal, 0),
+    invalid: all.reduce((s, h) => s + h.invalid, 0),
+    toolTurns: all.filter(h => h.toolCalls > 0).length,
+    firstTry: asked.filter(h => h.illegal === 0 && h.invalid === 0 && h.source !== 'fallback').length,
+    agentTime: asked.reduce((s, h) => s + Number(h.time), 0),
+    // Observateur caché (coups non forcés)
     moves: measured.length,
-    fallbacks: mine.filter(h => h.source === 'fallback').length,
-    llmCalls: mine.filter(h => h.attempts).length,
-    retries: mine.reduce((s, h) => s + (h.attempts ? h.attempts - 1 : 0), 0),
-    llmTime: mine.filter(h => h.attempts).reduce((s, h) => s + Number(h.time), 0),
+    best: measured.length - deviations.length,
     deviations: deviations.length,
-    evalLossSum: deviations.reduce((s, h) => s + h.evalLoss, 0),
+    evalLossSum: measured.reduce((s, h) => s + h.evalLoss, 0),
     blunders: measured.filter(h => h.evalLoss >= BLUNDER_LOSS).length,
   }
 }
 
-// Faits objectifs d'une partie pour un camp, donnés au modèle pour sa leçon
-export function gameFacts(game, color, lang = 'fr') {
+// Ce qu'un joueur peut constater lui-même en relisant sa partie (aucune note du moteur) :
+// coups après lesquels l'adversaire lui a pris des pièces, coups refusés par l'arbitre.
+export function observableFacts(game, color, lang = 'fr') {
   const F = text(lang).facts
-  const st = sideStats(game, color)
-  const lines = [F.result(st.result, game.status.reason)]
-  if (st.moves > 0) lines.push(F.deviations(st.moves, st.moves - st.deviations, st.deviations))
-  if (st.fallbacks > 0) lines.push(F.fallbacks(st.fallbacks))
-  const worst = game.history
-    .filter(h => h.color === color && h.evalLoss >= 40)
-    .sort((a, b) => b.evalLoss - a.evalLoss)
-    .slice(0, 3)
-  if (worst.length === 0) {
-    lines.push(F.none)
-  } else {
-    lines.push(F.worstHead)
-    for (const h of worst) {
-      lines.push(F.worst(h, h.evalLoss >= BLUNDER_LOSS) + (h.thinking ? F.thought(h.thinking.slice(0, 120)) : ''))
-    }
+  const lines = []
+  const h = game.history
+  for (let i = 0; i < h.length - 1; i++) {
+    if (h[i].color !== color || h[i + 1].captured === 0) continue
+    lines.push(F.blunder({
+      moveNumber: h[i].moveNumber,
+      notation: h[i].pdn,
+      thinking: (h[i].thinking || '').slice(0, 140),
+      reply: h[i + 1].pdn,
+      lost: h[i + 1].captured,
+    }))
   }
-  return lines.join('\n')
+  const shown = lines.length > 6 ? lines.slice(0, 6) : lines
+  const st = sideStats(game, color)
+  const out = shown.length ? shown : [F.none]
+  if (st.agentTurns > 0) out.push(F.illegal(st.illegal, st.agentTurns))
+  const c = game.finalState.counts
+  const us = color === 'w' ? c.wp + c.wk : c.bp + c.bk
+  const them = color === 'w' ? c.bp + c.bk : c.wp + c.wk
+  out.push(F.material(us, them))
+  return out.join('\n')
 }
 
-// Fin de partie : statistiques + leçon de chaque LLM en mémoire
-export async function recordAndReflect(game, { white, black }, { host, reflect = true, emit = () => {}, signal = null } = {}) {
+// Fin de partie : statistiques + leçons de chaque agent dans sa mémoire
+export async function recordAndReflect(game, { white, black }, { reflect = true, emit = () => {}, signal = null } = {}) {
   const out = []
   if (game.status.aborted) return out
   for (const [color, player] of [['w', white], ['b', black]]) {
@@ -182,16 +215,23 @@ export async function recordAndReflect(game, { white, black }, { host, reflect =
     recordGameStats(player.memoryKey, stats)
     if (!reflect || signal?.aborted) continue
     emit('reflecting', { color, player: player.label })
-    const facts = gameFacts(game, color, player.lang)
-    const lesson = await postGameReflection({
-      model: player.model, host, color, result: stats.result,
-      history: game.history, finalState: game.finalState, facts, signal, lang: player.lang,
+    const lessons = await postGameReflection({
+      chat: player.chat(signal),
+      lang: player.lang,
+      color,
+      result: stats.result,
+      reason: game.status.reason,
+      facts: observableFacts(game, color, player.lang),
+      notebook: player.notebook,
+      moves: formatHistory(game.history, 400),
+      signal,
     })
-    if (!lesson) continue
-    const saved = addLesson({ color, model: player.memoryKey, lang: player.lang, result: stats.result, lesson, facts })
-    const msg = { color, model: player.model, result: stats.result, lesson, reinforced: saved.added ? 0 : saved.reinforced.reinforced }
-    out.push(msg)
-    emit('lesson', msg)
+    for (const lesson of lessons) {
+      const saved = addLesson({ color, model: player.memoryKey, lang: player.lang, result: stats.result, lesson })
+      const msg = { color, model: player.label, result: stats.result, lesson, reinforced: saved.added ? 0 : saved.reinforced.reinforced }
+      out.push(msg)
+      emit('lesson', msg)
+    }
   }
   return out
 }

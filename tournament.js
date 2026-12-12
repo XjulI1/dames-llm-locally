@@ -1,5 +1,6 @@
 // Tournoi : enchaîne des parties entre plusieurs joueurs (toutes rondes,
-// couleurs alternées) et mesure ce que chacun vaut vraiment.
+// couleurs alternées) et mesure ce que chacun vaut vraiment, et si les agents
+// progressent d'une partie à l'autre grâce à leur mémoire.
 //
 //   node tournament.js --players llm:qwen2.5:3b,engine:6,random --games 4
 //
@@ -11,7 +12,7 @@
 //   --max-moves N       coups max par partie, défaut 150
 //   --search-ms N       budget de recherche par coup en ms, défaut 500
 //   --no-reflect        pas de leçon post-partie
-//   --no-memory         ne pas injecter les leçons dans les prompts (pour mesurer leur effet)
+//   --no-memory         ne pas injecter la mémoire dans les prompts (pour mesurer son effet)
 //   --out FICHIER       PDN de sortie (défaut games/tournoi-<date>.pdn, + .json)
 import fs from 'fs'
 import path from 'path'
@@ -71,10 +72,13 @@ export function schedule(players, games, vs = null) {
   return out
 }
 
+const SUMMED = ['turns', 'agentTurns', 'fallbacks', 'illegal', 'invalid', 'toolTurns', 'firstTry', 'agentTime',
+  'moves', 'best', 'deviations', 'evalLossSum', 'blunders']
+
 function emptyRow(label) {
-  return { label, games: 0, wins: 0, draws: 0, losses: 0, points: 0, plies: 0,
-    moves: 0, fallbacks: 0, deviations: 0, evalLossSum: 0, blunders: 0,
-    llmCalls: 0, retries: 0, llmTime: 0 }
+  const row = { label, games: 0, wins: 0, draws: 0, losses: 0, points: 0, perGame: [] }
+  for (const k of SUMMED) row[k] = 0
+  return row
 }
 
 export function addToTable(table, game) {
@@ -86,8 +90,8 @@ export function addToTable(table, game) {
     if (st.result === 'win') { row.wins++; row.points += 2 }
     else if (st.result === 'draw') { row.draws++; row.points += 1 }
     else row.losses++
-    row.plies += game.history.filter(h => h.color === color).length
-    for (const k of ['moves', 'fallbacks', 'deviations', 'evalLossSum', 'blunders', 'llmCalls', 'retries', 'llmTime']) row[k] += st[k] || 0
+    for (const k of SUMMED) row[k] += st[k] || 0
+    row.perGame.push(st)
   }
 }
 
@@ -98,24 +102,52 @@ export function eloDiff(points, games) {
   return Math.round(-400 * Math.log10(1 / p - 1)) || 0
 }
 
+const pct = (a, b) => b ? `${Math.round(100 * a / b)}%` : '—'
+
 export function formatTable(table) {
   const rows = Object.values(table).sort((a, b) => b.points / b.games - a.points / a.games)
-  const pct = (a, b) => b ? `${Math.round(100 * a / b)}%` : '—'
-  const head = ['Joueur', 'Parties', 'V', 'N', 'D', 'Score', 'Elo±', 'Fallback', 'Réessais', 's/coup', 'Écart moteur', 'Perte/écart', 'Gaffes/partie']
-  const body = rows.map(r => [
-    r.label, r.games, r.wins, r.draws, r.losses,
-    pct(r.points, 2 * r.games),
-    (d => (d > 0 ? '+' : '') + d)(eloDiff(r.points, r.games)),
-    r.label.startsWith('llm:') ? pct(r.fallbacks, r.plies) : '—',
-    r.llmCalls ? pct(r.retries, r.llmCalls) : '—',
-    r.llmCalls ? (r.llmTime / r.llmCalls).toFixed(1) : '—',
-    r.moves ? pct(r.deviations, r.moves) : '—',
-    r.deviations ? Math.round(r.evalLossSum / r.deviations) : '—',
-    r.moves ? (r.blunders / r.games).toFixed(1) : '—',
-  ].map(String))
+  const head = ['Joueur', 'Parties', 'V', 'N', 'D', 'Score', 'Elo±',
+    '1er essai', 'Illégaux/tour', 'Outil', 'Hasard', 's/coup',
+    'Meilleur coup*', 'Perte moy.*', 'Gaffes/partie*']
+  const body = rows.map(r => {
+    const agent = r.agentTurns > 0
+    return [
+      r.label, r.games, r.wins, r.draws, r.losses,
+      pct(r.points, 2 * r.games),
+      (d => (d > 0 ? '+' : '') + d)(eloDiff(r.points, r.games)),
+      agent ? pct(r.firstTry, r.agentTurns) : '—',
+      agent ? (r.illegal / r.agentTurns).toFixed(2) : '—',
+      agent ? pct(r.toolTurns, r.agentTurns) : '—',
+      agent ? pct(r.fallbacks, r.agentTurns) : '—',
+      agent ? (r.agentTime / r.agentTurns).toFixed(1) : '—',
+      r.moves && !r.label.startsWith('engine') ? pct(r.best, r.moves) : '—',
+      r.moves && !r.label.startsWith('engine') ? Math.round(r.evalLossSum / r.moves) : '—',
+      r.moves && !r.label.startsWith('engine') ? (r.blunders / r.games).toFixed(1) : '—',
+    ].map(String)
+  })
   const widths = head.map((h, i) => Math.max(h.length, ...body.map(r => r[i].length)))
   const fmt = r => r.map((c, i) => i === 0 ? c.padEnd(widths[i]) : c.padStart(widths[i])).join('  ')
   return [fmt(head), widths.map(w => '─'.repeat(w)).join('  '), ...body.map(fmt)].join('\n')
+}
+
+// Progression des agents : première moitié de leurs parties contre seconde moitié
+export function formatProgress(table) {
+  const lines = []
+  for (const r of Object.values(table)) {
+    if (r.agentTurns === 0 || r.perGame.length < 2) continue
+    const half = Math.floor(r.perGame.length / 2)
+    const sum = (games, k) => games.reduce((s, g) => s + (g[k] || 0), 0)
+    const describe = games => {
+      const turns = sum(games, 'agentTurns'), moves = sum(games, 'moves')
+      return `illégaux/tour ${turns ? (sum(games, 'illegal') / turns).toFixed(2) : '—'}, ` +
+        `meilleur coup ${pct(sum(games, 'best'), moves)}, ` +
+        `gaffes/partie ${(sum(games, 'blunders') / games.length).toFixed(1)}, ` +
+        `score ${pct(games.filter(g => g.result === 'win').length * 2 + games.filter(g => g.result === 'draw').length, 2 * games.length)}`
+    }
+    lines.push(`${r.label}\n  parties 1-${half}      : ${describe(r.perGame.slice(0, half))}\n` +
+      `  parties ${half + 1}-${r.perGame.length}${' '.repeat(Math.max(0, 5 - String(r.perGame.length).length))} : ${describe(r.perGame.slice(half))}`)
+  }
+  return lines.join('\n')
 }
 
 async function main() {
@@ -172,7 +204,7 @@ async function main() {
     }
     if (game.status.aborted) { console.log(chalk.yellow(' interrompue')); break }
 
-    await recordAndReflect(game, { white, black }, { host, reflect: opts.reflect, signal: controller.signal })
+    await recordAndReflect(game, { white, black }, { reflect: opts.reflect, signal: controller.signal })
     addToTable(table, game)
     appendPDN(out, game, { event: 'Tournoi Dames LLM', round: i + 1 })
     games.push({
@@ -188,10 +220,12 @@ async function main() {
   console.log('\n' + formatTable(table))
   console.log(chalk.gray(`
 Score : points FMJD (victoire 2, nulle 1). Elo± : écart estimé contre le reste du plateau.
-Réessais : appels supplémentaires dus à une réponse invalide, rapportés aux coups demandés au LLM.
-s/coup : temps moyen par coup demandé au LLM (analyse moteur comprise).
-Écart moteur : coups non forcés où le joueur n'a pas joué le premier choix de la recherche.
-Perte/écart : coût moyen d'un écart (100 = 1 pion). Gaffe : coup coûtant ≥ 1 pion.`))
+Agents — 1er essai : tours joués sans aucun refus de l'arbitre. Illégaux/tour : coups refusés par tour.
+Outil : tours où l'agent a demandé ses coups légaux. Hasard : tours où l'arbitre a dû jouer au hasard.
+* Notes de l'observateur caché (moteur), jamais montrées aux agents : part des coups égaux au
+  meilleur coup, perte moyenne par coup (100 = 1 pion), gaffes (coup coûtant ≥ 1 pion).`))
+  const progress = formatProgress(table)
+  if (progress) console.log('\n' + chalk.bold('Progression des agents au fil des parties') + '\n' + progress)
   fs.writeFileSync(out.replace(/\.pdn$/, '') + '.json', JSON.stringify({ opts, table, games }, null, 2))
   console.log(chalk.gray(`\nParties : ${path.relative(process.cwd(), out)} (+ .json)`))
 }

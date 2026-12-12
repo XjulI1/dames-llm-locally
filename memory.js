@@ -1,20 +1,20 @@
-// Mémoire persistante entre parties, par modèle.
-//  - Leçons : écrites par chaque modèle en fin de partie, ancrées sur des faits
-//    mesurés par le moteur, dédoublonnées (une leçon redite est "renforcée").
-//  - Statistiques : bilan mesuré de chaque modèle (résultats, écarts au moteur,
-//    gaffes), réinjecté dans le prompt comme retour objectif.
-// `model` est la clé mémoire du joueur : "<modèle>" en français, "<modèle>@en"
-// en anglais, pour que les deux variantes d'un test A/B ne se mélangent pas.
+// Mémoire persistante des agents entre les parties.
+//  - Leçons : écrites par l'agent lui-même en fin de partie, à partir de ce qu'il a
+//    pu observer (aucune note du moteur). Dédoublonnées : une leçon redite est
+//    "renforcée" plutôt que dupliquée, et les plus renforcées passent en premier.
+//  - Bilan : résultats et coups refusés par l'arbitre (montrés à l'agent), plus les
+//    notes de l'observateur caché (jamais montrées : elles servent à mesurer si
+//    l'agent progresse au fil des parties).
+// `model` est la clé mémoire du joueur : "<modèle>" en français, "<modèle>@en" en anglais.
 import fs from 'fs'
 import path from 'path'
 import { fileURLToPath } from 'url'
 import { text } from './prompts.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
-const MAX_PER_MODEL = 30   // leçons conservées par modèle
-const INJECT_OWN = 8       // leçons du modèle injectées dans le prompt
-const INJECT_OTHER = 3     // leçons d'autres modèles injectées
-const SIMILARITY = 0.5     // seuil de Jaccard au-delà duquel deux leçons sont "la même"
+const MAX_PER_MODEL = 30   // leçons conservées par agent
+const INJECT = 10          // leçons injectées dans le prompt
+const SIMILARITY = 0.45    // seuil de Jaccard au-delà duquel deux leçons sont "la même"
 
 export function memoryFile() {
   return process.env.MEMORY_FILE || path.join(__dirname, 'memory.json')
@@ -24,16 +24,15 @@ function load() {
   try {
     const data = JSON.parse(fs.readFileSync(memoryFile(), 'utf8'))
     const lessons = Array.isArray(data.lessons) ? data.lessons : []
-    // Migration v1 : leçons sans compteur de renforcement
-    for (const l of lessons) {
+    for (const l of lessons) {   // migration des anciens formats
       l.reinforced ??= 1
       l.lastSeen ??= l.ts
       l.model ??= 'inconnu'
       l.lang ??= 'fr'
     }
-    return { version: 2, lessons, stats: data.stats || {} }
+    return { version: 3, lessons, stats: data.stats || {} }
   } catch {
-    return { version: 2, lessons: [], stats: {} }
+    return { version: 3, lessons: [], stats: {} }
   }
 }
 
@@ -45,10 +44,11 @@ function save(data) {
 
 const STOP = new Set(('les des une pour dans avec sans plus mais être avoir faire quand comme cette ' +
   'tout tous toujours jamais leur leurs elle elles ils sont doit dois peut peux entre vers ' +
-  'pièce pièces pion pions coup coups partie adversaire adverse').split(' '))
+  'pièce pièces pion pions coup coups partie adversaire adverse ' +
+  'the and that this with when your you have from they will must should piece pieces move moves opponent').split(' '))
 
-export function tokens(text) {
-  return new Set(String(text)
+export function tokens(s) {
+  return new Set(String(s)
     .toLowerCase()
     .normalize('NFD').replace(/[̀-ͯ]/g, '')
     .split(/[^a-z0-9]+/)
@@ -65,7 +65,7 @@ export function similarity(a, b) {
 
 // ===== Leçons =====
 
-export function addLesson({ color, model, result, lesson, facts = null, lang = 'fr' }) {
+export function addLesson({ color, model, result, lesson, lang = 'fr' }) {
   const data = load()
   const lessonText = String(lesson).trim().slice(0, 300)
   const now = new Date().toISOString()
@@ -78,7 +78,7 @@ export function addLesson({ color, model, result, lesson, facts = null, lang = '
     return { added: false, reinforced: twin }
   }
 
-  const entry = { ts: now, lastSeen: now, color, model, lang, result, lesson: lessonText, facts, reinforced: 1 }
+  const entry = { ts: now, lastSeen: now, color, model, lang, result, lesson: lessonText, reinforced: 1 }
   data.lessons.push(entry)
 
   // Élagage : on retire d'abord les leçons les moins renforcées puis les plus anciennes
@@ -94,29 +94,33 @@ export function addLesson({ color, model, result, lesson, facts = null, lang = '
   return { added: true, entry }
 }
 
-// Leçons les plus utiles : renforcées, récentes, et du même camp de préférence
-export function recentLessons({ model, color, lang = 'fr' }) {
-  const { lessons } = load()
-  const rank = l => l.reinforced * 2 + (l.color === color ? 1 : 0) + Date.parse(l.lastSeen) / 1e13
-  const own = lessons.filter(l => l.model === model).sort((a, b) => rank(b) - rank(a)).slice(0, INJECT_OWN)
-  // Leçons d'autres joueurs : seulement celles écrites dans la même langue
-  const other = lessons.filter(l => l.model !== model && l.lang === lang).sort((a, b) => rank(b) - rank(a)).slice(0, INJECT_OTHER)
-  return { own, other }
+// Leçons les plus utiles d'un agent : renforcées d'abord, puis récentes
+export function lessonsFor(model) {
+  const rank = l => l.reinforced * 10 + Date.parse(l.lastSeen) / 1e13
+  return load().lessons.filter(l => l.model === model).sort((a, b) => rank(b) - rank(a))
 }
 
-// ===== Statistiques par modèle =====
+// ===== Bilan par agent =====
 
 export function recordGameStats(model, s) {
   const data = load()
-  const cur = data.stats[model] ||= {
-    games: 0, wins: 0, draws: 0, losses: 0,
-    moves: 0, fallbacks: 0, deviations: 0, blunders: 0, evalLossSum: 0,
-  }
+  const cur = data.stats[model] ||= { games: 0, wins: 0, draws: 0, losses: 0, agentTurns: 0, illegal: 0, fallbacks: 0, history: [] }
+  cur.history ||= []
   cur.games++
   if (s.result === 'win') cur.wins++
   else if (s.result === 'loss') cur.losses++
   else cur.draws++
-  for (const k of ['moves', 'fallbacks', 'deviations', 'blunders', 'evalLossSum']) cur[k] += s[k] || 0
+  for (const k of ['agentTurns', 'illegal', 'fallbacks']) cur[k] = (cur[k] || 0) + (s[k] || 0)
+  // Courbe de progression (notes de l'observateur caché incluses)
+  cur.history.push({
+    ts: new Date().toISOString(),
+    result: s.result,
+    illegalPerTurn: s.agentTurns ? +(s.illegal / s.agentTurns).toFixed(2) : null,
+    bestRate: s.moves ? +(s.best / s.moves).toFixed(2) : null,
+    blunders: s.blunders ?? null,
+    avgLoss: s.moves ? Math.round(s.evalLossSum / s.moves) : null,
+  })
+  cur.history = cur.history.slice(-200)
   save(data)
   return cur
 }
@@ -125,27 +129,20 @@ export function getStats(model) {
   return load().stats[model] || null
 }
 
-export function formatLessonsForPrompt({ model, color, lang = 'fr' }) {
+// Ce que l'agent relit avant chaque partie
+export function formatMemoryForPrompt({ model, lang = 'fr' }) {
   const M = text(lang).memory
-  const { own, other } = recentLessons({ model, color, lang })
   const stats = getStats(model)
+  const lessons = lessonsFor(model).slice(0, INJECT)
   const lines = []
-
   if (stats && stats.games > 0) {
-    const pct = (a, b) => b ? Math.round(100 * a / b) : 0
     lines.push(M.record(stats))
-    if (stats.moves > 0) {
-      lines.push(M.deviation(pct(stats.deviations, stats.moves), stats.blunders) +
-        (stats.deviations > 0 && stats.evalLossSum / stats.deviations > 40 ? M.costly : M.cheap))
-    }
+    const rate = stats.agentTurns ? Math.round(100 * stats.illegal / stats.agentTurns) : 0
+    if (rate >= 10) lines.push(M.illegalRate(rate))
   }
-  if (own.length > 0) {
+  if (lessons.length) {
     lines.push(M.ownHead)
-    for (const l of own) lines.push(M.own(l, l.reinforced))
-  }
-  if (other.length > 0) {
-    lines.push(M.otherHead)
-    for (const l of other) lines.push(`- ${l.lesson}`)
+    for (const l of lessons) lines.push(M.own(l, l.reinforced))
   }
   return lines.length ? M.header + '\n' + lines.join('\n') : ''
 }

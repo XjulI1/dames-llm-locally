@@ -82,7 +82,7 @@ async function handleStream(req, res, url) {
     const game = await playGame({ white, black, emit, signal, control: session.control })
     if (!game.status.aborted) {
       appendPDN(path.join(__dirname, 'games', 'parties.pdn'), game)
-      await recordAndReflect(game, { white, black }, { host: CONFIG.host, reflect, emit, signal })
+      await recordAndReflect(game, { white, black }, { reflect, emit, signal })
     }
   } catch (e) {
     if (!signal.aborted) {
