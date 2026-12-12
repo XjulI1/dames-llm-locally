@@ -20,6 +20,7 @@ import chalk from 'chalk'
 import { createPlayer, parsePlayerSpec } from './players.js'
 import { playGame, recordAndReflect, sideStats } from './match.js'
 import { appendPDN } from './pdn.js'
+import { listModels } from './agent.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
@@ -124,6 +125,16 @@ async function main() {
     return
   }
   const host = process.env.OLLAMA_HOST || undefined
+
+  // Vérification préalable : Ollama joignable et modèles installés
+  const needed = [...new Set([...opts.players, ...(opts.vs ? [opts.vs] : [])]
+    .map(parsePlayerSpec).filter(p => p.kind === 'llm').map(p => p.model))]
+  if (needed.length > 0) {
+    const installed = await listModels(host)
+    if (installed.length === 0) throw new Error('Ollama injoignable ou aucun modèle installé : lancez Ollama puis réessayez.')
+    const missing = needed.filter(m => !installed.includes(m) && !installed.includes(`${m}:latest`))
+    if (missing.length) throw new Error(`modèle(s) non installé(s) : ${missing.join(', ')} (ollama pull <modèle>)`)
+  }
   const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19)
   const out = opts.out || path.join(__dirname, 'games', `tournoi-${stamp}.pdn`)
   const plan = schedule(opts.players, opts.games, opts.vs)
@@ -147,10 +158,18 @@ async function main() {
     process.stdout.write(`${String(i + 1).padStart(3)}/${plan.length}  ${white.label} – ${black.label}  `)
 
     let plies = 0
-    const game = await playGame({
-      white, black, maxMoves: opts.maxMoves, signal: controller.signal,
-      emit: type => { if (type === 'move' && ++plies % 10 === 0) process.stdout.write('.') },
-    })
+    let game
+    try {
+      game = await playGame({
+        white, black, maxMoves: opts.maxMoves, signal: controller.signal,
+        emit: type => { if (type === 'move' && ++plies % 10 === 0) process.stdout.write('.') },
+      })
+    } catch (e) {
+      // Partie inexploitable (Ollama tombé…) : on l'écarte et on arrête proprement
+      console.log(chalk.red(` abandonnée : ${e.message}`))
+      console.log(chalk.yellow('Tournoi arrêté : les parties terminées restent comptées ci-dessous.'))
+      break
+    }
     if (game.status.aborted) { console.log(chalk.yellow(' interrompue')); break }
 
     await recordAndReflect(game, { white, black }, { host, reflect: opts.reflect, signal: controller.signal })

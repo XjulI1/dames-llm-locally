@@ -12,6 +12,21 @@ import { text } from './prompts.js'
 // par défaut (THINK=1 pour le réactiver). Ignoré par les modèles sans ce mode.
 const THINK = process.env.THINK === '1'
 
+// Ollama injoignable (serveur arrêté, redémarrage…) : ce n'est pas une erreur du
+// modèle, on ne doit pas la masquer par un fallback qui fausserait les mesures.
+export class OllamaUnavailableError extends Error {
+  constructor(host, cause) {
+    super(`Ollama injoignable (${host || 'http://127.0.0.1:11434'}) : ${cause}. Vérifiez qu'Ollama est lancé.`)
+    this.name = 'OllamaUnavailableError'
+  }
+}
+
+export function isConnectionError(err) {
+  const code = err?.cause?.code || err?.code
+  return ['ECONNREFUSED', 'ECONNRESET', 'ENOTFOUND', 'EHOSTUNREACH', 'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT'].includes(code)
+    || /fetch failed/i.test(err?.message || '')
+}
+
 // Client Ollama dont les requêtes s'interrompent avec `signal`
 export function ollamaClient(host, signal) {
   return new Ollama({
@@ -86,6 +101,12 @@ export async function chooseMove({ model, host, state, legal, analysis, system, 
       }
     } catch (err) {
       if (signal?.aborted) break
+      if (isConnectionError(err)) {
+        // Laisse une chance à un redémarrage rapide, puis abandonne la partie
+        if (attempt === retries - 1) throw new OllamaUnavailableError(host, err.cause?.code || err.message)
+        await new Promise(r => setTimeout(r, 2000))
+        continue
+      }
       lastErr = err.message
       console.error(`[${model}] Ollama erreur (tentative ${attempt + 1}) :`, err.message)
     }

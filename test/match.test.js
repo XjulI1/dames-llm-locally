@@ -200,3 +200,10 @@ test('mémoire : migration du format v1', () => {
   assert.equal(own.length, 1)
   assert.equal(own[0].reinforced, 1)
 })
+
+test('erreurs de connexion Ollama reconnues (pas masquées par un fallback)', async () => {
+  const { isConnectionError } = await import('../agent.js')
+  assert.equal(isConnectionError(new TypeError('fetch failed')), true)
+  assert.equal(isConnectionError(Object.assign(new Error('x'), { cause: { code: 'ECONNREFUSED' } })), true)
+  assert.equal(isConnectionError(new Error('model "foo" not found')), false)
+})
