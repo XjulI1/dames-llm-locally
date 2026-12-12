@@ -371,7 +371,7 @@ export function parseMove(notation, legal) {
 
 // ===== Affichage =====
 
-export function renderBoard(state) {
+export function renderBoard(state, lang = 'fr') {
   const { board, turn } = state
   const glyph = {
     [EMPTY]: ' . ',
@@ -394,7 +394,9 @@ export function renderBoard(state) {
     lines.push(`${label}  ${cells.join('')}   [${nums.join(',')}]`)
   }
   lines.push('')
-  lines.push(`Trait aux ${turn === 'w' ? 'Blancs (o/O)' : 'Noirs (x/X)'}`)
+  lines.push(lang === 'en'
+    ? `${turn === 'w' ? 'White (o = man, O = king)' : 'Black (x = man, X = king)'} to move`
+    : `Trait aux ${turn === 'w' ? 'Blancs (o/O)' : 'Noirs (x/X)'}`)
   return lines.join('\n')
 }
 

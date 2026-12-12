@@ -8,6 +8,7 @@ import {
 import { analyzePosition, summarizeAnalysis, WIN } from './evaluator.js'
 import { postGameReflection } from './agent.js'
 import { addLesson, recordGameStats } from './memory.js'
+import { text } from './prompts.js'
 
 export const BLUNDER_LOSS = 100   // un coup qui coûte ≥ 1 pion selon le moteur
 
@@ -104,6 +105,7 @@ export async function playGame({
       time,
       rank, evalLoss, best,
       forced: legal.length === 1,
+      attempts: result.attempts ?? null,   // appels au LLM pour obtenir ce coup (1 = valide du premier coup)
     }
     history.push(record)
     emit('move', { ...record, analysis: analysis ? summarizeAnalysis(analysis) : null })
@@ -139,6 +141,9 @@ export function sideStats(game, color) {
     result: resultFor(game.status, color),
     moves: measured.length,
     fallbacks: mine.filter(h => h.source === 'fallback').length,
+    llmCalls: mine.filter(h => h.attempts).length,
+    retries: mine.reduce((s, h) => s + (h.attempts ? h.attempts - 1 : 0), 0),
+    llmTime: mine.filter(h => h.attempts).reduce((s, h) => s + Number(h.time), 0),
     deviations: deviations.length,
     evalLossSum: deviations.reduce((s, h) => s + h.evalLoss, 0),
     blunders: measured.filter(h => h.evalLoss >= BLUNDER_LOSS).length,
@@ -146,25 +151,22 @@ export function sideStats(game, color) {
 }
 
 // Faits objectifs d'une partie pour un camp, donnés au modèle pour sa leçon
-export function gameFacts(game, color) {
+export function gameFacts(game, color, lang = 'fr') {
+  const F = text(lang).facts
   const st = sideStats(game, color)
-  const lines = [`Résultat : ${st.result} (${game.status.reason}).`]
-  if (st.moves > 0) {
-    lines.push(`Sur ${st.moves} coups non forcés, tu as joué ${st.moves - st.deviations} fois le meilleur coup du moteur et t'en es écarté ${st.deviations} fois.`)
-  }
-  if (st.fallbacks > 0) lines.push(`${st.fallbacks} réponse(s) invalide(s) remplacée(s) par le moteur.`)
+  const lines = [F.result(st.result, game.status.reason)]
+  if (st.moves > 0) lines.push(F.deviations(st.moves, st.moves - st.deviations, st.deviations))
+  if (st.fallbacks > 0) lines.push(F.fallbacks(st.fallbacks))
   const worst = game.history
     .filter(h => h.color === color && h.evalLoss >= 40)
     .sort((a, b) => b.evalLoss - a.evalLoss)
     .slice(0, 3)
   if (worst.length === 0) {
-    lines.push('Aucune erreur notable détectée.')
+    lines.push(F.none)
   } else {
-    lines.push('Tes plus grosses erreurs :')
+    lines.push(F.worstHead)
     for (const h of worst) {
-      const sev = h.evalLoss >= BLUNDER_LOSS ? 'gaffe' : 'imprécision'
-      lines.push(`- coup ${h.moveNumber} : ${h.notation} (${sev}, coûte ~${h.evalLoss} points, 100 = 1 pion) ; le moteur recommandait ${h.best}.` +
-        (h.thinking ? ` Ton raisonnement : « ${h.thinking.slice(0, 120)} »` : ''))
+      lines.push(F.worst(h, h.evalLoss >= BLUNDER_LOSS) + (h.thinking ? F.thought(h.thinking.slice(0, 120)) : ''))
     }
   }
   return lines.join('\n')
@@ -177,16 +179,16 @@ export async function recordAndReflect(game, { white, black }, { host, reflect =
   for (const [color, player] of [['w', white], ['b', black]]) {
     if (player.kind !== 'llm') continue
     const stats = sideStats(game, color)
-    recordGameStats(player.model, stats)
+    recordGameStats(player.memoryKey, stats)
     if (!reflect || signal?.aborted) continue
     emit('reflecting', { color, player: player.label })
-    const facts = gameFacts(game, color)
+    const facts = gameFacts(game, color, player.lang)
     const lesson = await postGameReflection({
       model: player.model, host, color, result: stats.result,
-      history: game.history, finalState: game.finalState, facts, signal,
+      history: game.history, finalState: game.finalState, facts, signal, lang: player.lang,
     })
     if (!lesson) continue
-    const saved = addLesson({ color, model: player.model, result: stats.result, lesson, facts })
+    const saved = addLesson({ color, model: player.memoryKey, lang: player.lang, result: stats.result, lesson, facts })
     const msg = { color, model: player.model, result: stats.result, lesson, reinforced: saved.added ? 0 : saved.reinforced.reinforced }
     out.push(msg)
     emit('lesson', msg)

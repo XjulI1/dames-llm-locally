@@ -3,9 +3,12 @@
 //    mesurés par le moteur, dédoublonnées (une leçon redite est "renforcée").
 //  - Statistiques : bilan mesuré de chaque modèle (résultats, écarts au moteur,
 //    gaffes), réinjecté dans le prompt comme retour objectif.
+// `model` est la clé mémoire du joueur : "<modèle>" en français, "<modèle>@en"
+// en anglais, pour que les deux variantes d'un test A/B ne se mélangent pas.
 import fs from 'fs'
 import path from 'path'
 import { fileURLToPath } from 'url'
+import { text } from './prompts.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const MAX_PER_MODEL = 30   // leçons conservées par modèle
@@ -26,6 +29,7 @@ function load() {
       l.reinforced ??= 1
       l.lastSeen ??= l.ts
       l.model ??= 'inconnu'
+      l.lang ??= 'fr'
     }
     return { version: 2, lessons, stats: data.stats || {} }
   } catch {
@@ -61,12 +65,12 @@ export function similarity(a, b) {
 
 // ===== Leçons =====
 
-export function addLesson({ color, model, result, lesson, facts = null }) {
+export function addLesson({ color, model, result, lesson, facts = null, lang = 'fr' }) {
   const data = load()
-  const text = String(lesson).trim().slice(0, 300)
+  const lessonText = String(lesson).trim().slice(0, 300)
   const now = new Date().toISOString()
 
-  const twin = data.lessons.find(l => l.model === model && similarity(l.lesson, text) >= SIMILARITY)
+  const twin = data.lessons.find(l => l.model === model && similarity(l.lesson, lessonText) >= SIMILARITY)
   if (twin) {
     twin.reinforced++
     twin.lastSeen = now
@@ -74,7 +78,7 @@ export function addLesson({ color, model, result, lesson, facts = null }) {
     return { added: false, reinforced: twin }
   }
 
-  const entry = { ts: now, lastSeen: now, color, model, result, lesson: text, facts, reinforced: 1 }
+  const entry = { ts: now, lastSeen: now, color, model, lang, result, lesson: lessonText, facts, reinforced: 1 }
   data.lessons.push(entry)
 
   // Élagage : on retire d'abord les leçons les moins renforcées puis les plus anciennes
@@ -91,11 +95,12 @@ export function addLesson({ color, model, result, lesson, facts = null }) {
 }
 
 // Leçons les plus utiles : renforcées, récentes, et du même camp de préférence
-export function recentLessons({ model, color }) {
+export function recentLessons({ model, color, lang = 'fr' }) {
   const { lessons } = load()
   const rank = l => l.reinforced * 2 + (l.color === color ? 1 : 0) + Date.parse(l.lastSeen) / 1e13
   const own = lessons.filter(l => l.model === model).sort((a, b) => rank(b) - rank(a)).slice(0, INJECT_OWN)
-  const other = lessons.filter(l => l.model !== model).sort((a, b) => rank(b) - rank(a)).slice(0, INJECT_OTHER)
+  // Leçons d'autres joueurs : seulement celles écrites dans la même langue
+  const other = lessons.filter(l => l.model !== model && l.lang === lang).sort((a, b) => rank(b) - rank(a)).slice(0, INJECT_OTHER)
   return { own, other }
 }
 
@@ -120,32 +125,27 @@ export function getStats(model) {
   return load().stats[model] || null
 }
 
-export function formatLessonsForPrompt({ model, color }) {
-  const { own, other } = recentLessons({ model, color })
+export function formatLessonsForPrompt({ model, color, lang = 'fr' }) {
+  const M = text(lang).memory
+  const { own, other } = recentLessons({ model, color, lang })
   const stats = getStats(model)
   const lines = []
 
   if (stats && stats.games > 0) {
     const pct = (a, b) => b ? Math.round(100 * a / b) : 0
-    lines.push(`TON BILAN MESURÉ (${stats.games} partie(s)) : ${stats.wins} victoire(s), ${stats.draws} nulle(s), ${stats.losses} défaite(s).`)
+    lines.push(M.record(stats))
     if (stats.moves > 0) {
-      lines.push(`Tu t'écartes du meilleur coup du moteur dans ${pct(stats.deviations, stats.moves)} % des cas ; ` +
-        `${stats.blunders} gaffe(s) au total (coup coûtant ≥ 1 pion). ` +
-        (stats.deviations > 0 && stats.evalLossSum / stats.deviations > 40
-          ? 'Tes écarts coûtent cher en moyenne : fais davantage confiance aux coups "excellent".'
-          : 'Tes écarts sont en moyenne peu coûteux.'))
+      lines.push(M.deviation(pct(stats.deviations, stats.moves), stats.blunders) +
+        (stats.deviations > 0 && stats.evalLossSum / stats.deviations > 40 ? M.costly : M.cheap))
     }
   }
   if (own.length > 0) {
-    lines.push('TES LEÇONS DES PARTIES PRÉCÉDENTES :')
-    for (const l of own) {
-      const times = l.reinforced > 1 ? ` (retenue ${l.reinforced}×)` : ''
-      lines.push(`- [${l.result} avec les ${l.color === 'w' ? 'Blancs' : 'Noirs'}]${times} ${l.lesson}`)
-    }
+    lines.push(M.ownHead)
+    for (const l of own) lines.push(M.own(l, l.reinforced))
   }
   if (other.length > 0) {
-    lines.push('LEÇONS D\'AUTRES JOUEURS :')
+    lines.push(M.otherHead)
     for (const l of other) lines.push(`- ${l.lesson}`)
   }
-  return lines.length ? 'EXPÉRIENCE ACCUMULÉE :\n' + lines.join('\n') : ''
+  return lines.length ? M.header + '\n' + lines.join('\n') : ''
 }

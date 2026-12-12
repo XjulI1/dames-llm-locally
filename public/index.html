@@ -468,7 +468,9 @@
 
   // ===== Choix des joueurs =====
   const LABELS = { human: 'Humain (vous)', random: 'Hasard (référence)' }
-  const labelOf = s => LABELS[s] || (s.startsWith('engine:') ? `Moteur seul, profondeur ${s.slice(7)}` : s.replace(/^llm:/, 'LLM · '))
+  const labelOf = s => LABELS[s]
+    || (s.startsWith('engine:') ? `Moteur seul, profondeur ${s.slice(7)}`
+    : s.replace(/^llm:/, 'LLM · ').replace(/@en$/, ' (dialogue en anglais)').replace(/@fr$/, ''))
 
   async function loadPlayers() {
     let data = { builtin: ['human', 'engine:6', 'random'], models: [], defaults: {} }

@@ -6,6 +6,8 @@
 // Options :
 //   --players a,b,c     joueurs (llm:<modèle> | <modèle> | engine[:N] | random)
 //   --games N           parties par paire (couleurs alternées), défaut 2
+//   --vs JOUEUR         mode « gauntlet » : chaque joueur n'affronte que cette référence
+//                       (ex. A/B de langue : --players llm:m@fr,llm:m@en --vs engine:6)
 //   --max-moves N       coups max par partie, défaut 150
 //   --search-ms N       budget de recherche par coup en ms, défaut 500
 //   --no-reflect        pas de leçon post-partie
@@ -24,7 +26,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 export function parseArgs(argv) {
   const opts = {
     players: ['engine:6', 'random'], games: 2, maxMoves: 150, searchMs: 500,
-    reflect: true, memory: true, out: null,
+    reflect: true, memory: true, out: null, vs: null,
   }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
@@ -36,23 +38,31 @@ export function parseArgs(argv) {
     else if (a === '--games') opts.games = Number(next())
     else if (a === '--max-moves') opts.maxMoves = Number(next())
     else if (a === '--search-ms') opts.searchMs = Number(next())
+    else if (a === '--vs') opts.vs = next().trim()
     else if (a === '--no-reflect') opts.reflect = false
     else if (a === '--no-memory') opts.memory = false
     else if (a === '--out') opts.out = next()
     else if (a === '--help' || a === '-h') opts.help = true
     else throw new Error(`option inconnue : ${a}`)
   }
-  if (opts.players.length < 2) throw new Error('il faut au moins 2 joueurs (--players a,b)')
+  if (opts.players.length < (opts.vs ? 1 : 2)) throw new Error('il faut au moins 2 joueurs (--players a,b), ou 1 avec --vs')
   if (!(opts.games >= 1)) throw new Error('--games doit être ≥ 1')
-  for (const p of opts.players) {
+  for (const p of [...opts.players, ...(opts.vs ? [opts.vs] : [])]) {
     if (parsePlayerSpec(p).kind === 'human') throw new Error('"human" n\'est pas disponible en tournoi')
   }
   return opts
 }
 
-// Calendrier : chaque paire joue `games` parties, couleurs alternées
-export function schedule(players, games) {
+// Calendrier : chaque paire joue `games` parties, couleurs alternées.
+// Avec `vs`, chaque joueur n'affronte que la référence.
+export function schedule(players, games, vs = null) {
   const out = []
+  if (vs) {
+    for (const p of players)
+      for (let g = 0; g < games; g++)
+        out.push(g % 2 === 0 ? [p, vs] : [vs, p])
+    return out
+  }
   for (let i = 0; i < players.length; i++)
     for (let j = i + 1; j < players.length; j++)
       for (let g = 0; g < games; g++)
@@ -62,7 +72,8 @@ export function schedule(players, games) {
 
 function emptyRow(label) {
   return { label, games: 0, wins: 0, draws: 0, losses: 0, points: 0, plies: 0,
-    moves: 0, fallbacks: 0, deviations: 0, evalLossSum: 0, blunders: 0 }
+    moves: 0, fallbacks: 0, deviations: 0, evalLossSum: 0, blunders: 0,
+    llmCalls: 0, retries: 0, llmTime: 0 }
 }
 
 export function addToTable(table, game) {
@@ -75,7 +86,7 @@ export function addToTable(table, game) {
     else if (st.result === 'draw') { row.draws++; row.points += 1 }
     else row.losses++
     row.plies += game.history.filter(h => h.color === color).length
-    for (const k of ['moves', 'fallbacks', 'deviations', 'evalLossSum', 'blunders']) row[k] += st[k]
+    for (const k of ['moves', 'fallbacks', 'deviations', 'evalLossSum', 'blunders', 'llmCalls', 'retries', 'llmTime']) row[k] += st[k] || 0
   }
 }
 
@@ -89,12 +100,14 @@ export function eloDiff(points, games) {
 export function formatTable(table) {
   const rows = Object.values(table).sort((a, b) => b.points / b.games - a.points / a.games)
   const pct = (a, b) => b ? `${Math.round(100 * a / b)}%` : '—'
-  const head = ['Joueur', 'Parties', 'V', 'N', 'D', 'Score', 'Elo±', 'Fallback', 'Écart moteur', 'Perte/écart', 'Gaffes/partie']
+  const head = ['Joueur', 'Parties', 'V', 'N', 'D', 'Score', 'Elo±', 'Fallback', 'Réessais', 's/coup', 'Écart moteur', 'Perte/écart', 'Gaffes/partie']
   const body = rows.map(r => [
     r.label, r.games, r.wins, r.draws, r.losses,
     pct(r.points, 2 * r.games),
     (d => (d > 0 ? '+' : '') + d)(eloDiff(r.points, r.games)),
     r.label.startsWith('llm:') ? pct(r.fallbacks, r.plies) : '—',
+    r.llmCalls ? pct(r.retries, r.llmCalls) : '—',
+    r.llmCalls ? (r.llmTime / r.llmCalls).toFixed(1) : '—',
     r.moves ? pct(r.deviations, r.moves) : '—',
     r.deviations ? Math.round(r.evalLossSum / r.deviations) : '—',
     r.moves ? (r.blunders / r.games).toFixed(1) : '—',
@@ -113,9 +126,9 @@ async function main() {
   const host = process.env.OLLAMA_HOST || undefined
   const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19)
   const out = opts.out || path.join(__dirname, 'games', `tournoi-${stamp}.pdn`)
-  const plan = schedule(opts.players, opts.games)
+  const plan = schedule(opts.players, opts.games, opts.vs)
 
-  console.log(chalk.bold.cyan(`Tournoi : ${opts.players.join(' · ')} — ${plan.length} parties`))
+  console.log(chalk.bold.cyan(`Tournoi : ${opts.players.join(' · ')}${opts.vs ? ` contre ${opts.vs}` : ''} — ${plan.length} parties`))
   console.log(chalk.gray(`recherche ${opts.searchMs} ms/coup, ${opts.maxMoves} coups max, ` +
     `réflexion ${opts.reflect ? 'oui' : 'non'}, mémoire ${opts.memory ? 'oui' : 'non'}\n`))
 
@@ -156,6 +169,8 @@ async function main() {
   console.log('\n' + formatTable(table))
   console.log(chalk.gray(`
 Score : points FMJD (victoire 2, nulle 1). Elo± : écart estimé contre le reste du plateau.
+Réessais : appels supplémentaires dus à une réponse invalide, rapportés aux coups demandés au LLM.
+s/coup : temps moyen par coup demandé au LLM (analyse moteur comprise).
 Écart moteur : coups non forcés où le joueur n'a pas joué le premier choix de la recherche.
 Perte/écart : coût moyen d'un écart (100 = 1 pion). Gaffe : coup coûtant ≥ 1 pion.`))
   fs.writeFileSync(out.replace(/\.pdn$/, '') + '.json', JSON.stringify({ opts, table, games }, null, 2))

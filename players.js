@@ -1,5 +1,6 @@
 // Types de joueurs, tous interchangeables dans la boucle de partie :
 //   llm:<modèle>  (ou simplement <modèle>) — LLM Ollama guidé par l'analyse
+//                 suffixe @en / @fr pour la langue du dialogue (défaut : français)
 //   engine[:N]    — moteur alpha-beta seul, profondeur N (défaut 6)
 //   random        — coup légal au hasard (référence basse)
 //   human         — coups saisis depuis l'interface web
@@ -19,9 +20,18 @@ export function parsePlayerSpec(spec) {
     const depth = eng[1] ? Number(eng[1]) : DEFAULT_DEPTH
     return { kind: 'engine', depth, label: `engine:${depth}` }
   }
-  const model = s.startsWith('llm:') ? s.slice(4) : s
+  let model = s.startsWith('llm:') ? s.slice(4) : s
+  const langMatch = model.match(/@(en|fr)$/)
+  const lang = langMatch ? langMatch[1] : 'fr'
+  if (langMatch) model = model.slice(0, -3)
   if (!model) throw new Error(`joueur invalide : "${spec}"`)
-  return { kind: 'llm', model, label: `llm:${model}` }
+  return {
+    kind: 'llm', model, lang,
+    // Le suffixe n'apparaît que s'il a été demandé (compatibilité, et lisibilité des A/B)
+    label: `llm:${model}${langMatch ? '@' + lang : ''}`,
+    // Clé mémoire : leçons et bilans séparés par langue
+    memoryKey: lang === 'en' ? `${model}@en` : model,
+  }
 }
 
 // Chaque joueur expose :
@@ -71,13 +81,14 @@ export function createPlayer(spec, { host, searchMs = DEFAULT_SEARCH_MS, useMemo
     analysisOpts: { depth: DEFAULT_DEPTH, timeMs: searchMs },
     startGame({ color }) {
       // Les leçons ne changent pas pendant une partie : prompt système calculé une fois
-      system = systemPrompt(color, useMemory ? formatLessonsForPrompt({ model: p.model, color }) : '')
+      const lessons = useMemory ? formatLessonsForPrompt({ model: p.memoryKey, color, lang: p.lang }) : ''
+      system = systemPrompt(color, lessons, p.lang)
     },
     async choose({ state, legal, color, analysis, signal }) {
       // Coup unique (prise forcée) : inutile d'interroger le modèle
       if (legal.length === 1) return { move: legal[0], thinking: '', confidence: 'high', source: 'forced' }
       if (!system) this.startGame({ color })
-      return chooseMove({ model: p.model, host, state, legal, analysis, system, signal })
+      return chooseMove({ model: p.model, host, state, legal, analysis, system, signal, lang: p.lang })
     },
   }
 }

@@ -20,8 +20,38 @@ test('parsePlayerSpec', () => {
   assert.deepEqual(parsePlayerSpec('random'), { kind: 'random', label: 'random' })
   assert.deepEqual(parsePlayerSpec('engine'), { kind: 'engine', depth: 6, label: 'engine:6' })
   assert.deepEqual(parsePlayerSpec('engine:3'), { kind: 'engine', depth: 3, label: 'engine:3' })
-  assert.deepEqual(parsePlayerSpec('qwen2.5:3b'), { kind: 'llm', model: 'qwen2.5:3b', label: 'llm:qwen2.5:3b' })
+  assert.deepEqual(parsePlayerSpec('qwen2.5:3b'),
+    { kind: 'llm', model: 'qwen2.5:3b', lang: 'fr', label: 'llm:qwen2.5:3b', memoryKey: 'qwen2.5:3b' })
   assert.deepEqual(parsePlayerSpec('llm:qwen2.5:3b'), parsePlayerSpec('qwen2.5:3b'))
+})
+
+test('langue du joueur : suffixes @en / @fr', () => {
+  assert.deepEqual(parsePlayerSpec('llm:gemma3:4b@en'),
+    { kind: 'llm', model: 'gemma3:4b', lang: 'en', label: 'llm:gemma3:4b@en', memoryKey: 'gemma3:4b@en' })
+  const fr = parsePlayerSpec('gemma3:4b@fr')
+  assert.equal(fr.lang, 'fr')
+  assert.equal(fr.label, 'llm:gemma3:4b@fr')
+  assert.equal(fr.memoryKey, 'gemma3:4b', 'le français garde la mémoire historique du modèle')
+})
+
+test('prompts anglais : aucun reste de français, mêmes informations', async () => {
+  const { initialPosition, legalMoves } = await import('../engine.js')
+  const { analyzePosition } = await import('../evaluator.js')
+  const { buildUserPrompt, systemPrompt } = await import('../agent.js')
+  const s = initialPosition()
+  const legal = legalMoves(s)
+  const a = analyzePosition(s, legal, { depth: 3, timeMs: 500 })
+  const en = buildUserPrompt(s, legal, a, 'unparsable JSON', 'en') + systemPrompt('w', '', 'en')
+  const fr = buildUserPrompt(s, legal, a, 'JSON non parsable', 'fr') + systemPrompt('w', '', 'fr')
+  for (const word of ['Blancs', 'Noirs', 'coup', 'excellent', 'solide', 'ouverture', 'Trait']) {
+    assert.ok(!en.includes(word), `mot français "${word}" dans le prompt anglais`)
+  }
+  assert.match(en, /White \(o = man, O = king\) to move/)
+  assert.match(en, /\[best\]/)
+  assert.match(fr, /\[excellent\]/)
+  // Mêmes coups candidats et même liste légale dans les deux langues
+  const moves = t => t.match(/\b\d{2}-\d{2}\b/g).join(' ')
+  assert.equal(moves(en.split('You are')[0]), moves(fr.split('Tu es')[0]))
 })
 
 test('une partie moteur contre hasard se termine et le moteur gagne', async () => {
@@ -119,6 +149,10 @@ test('tournoi : arguments, calendrier, tableau', () => {
   assert.deepEqual(plan[0], ['a', 'b'])
   assert.deepEqual(plan[1], ['b', 'a'])
 
+  const g = schedule(['a@fr', 'a@en'], 2, 'ref')
+  assert.deepEqual(g, [['a@fr', 'ref'], ['ref', 'a@fr'], ['a@en', 'ref'], ['ref', 'a@en']])
+  assert.equal(parseArgs(['--players', 'x', '--vs', 'engine:6']).vs, 'engine:6')
+
   assert.equal(eloDiff(2, 1), 798)
   assert.equal(eloDiff(2, 2), 0)
 
@@ -143,6 +177,13 @@ test('mémoire : leçons par modèle, dédoublonnage, bilan', () => {
   assert.equal(own.length, 1)
   assert.equal(other.length, 1)
   assert.equal(other[0].model, 'm2')
+
+  // Variante anglaise : mémoire séparée, et pas de leçons françaises d'autres modèles
+  memory.addLesson({ model: 'm1@en', lang: 'en', color: 'w', result: 'win', lesson: 'Trade pieces when a man ahead.' })
+  const en = memory.recentLessons({ model: 'm1@en', color: 'w', lang: 'en' })
+  assert.equal(en.own.length, 1)
+  assert.equal(en.other.length, 0)
+  assert.match(memory.formatLessonsForPrompt({ model: 'm1@en', color: 'w', lang: 'en' }), /^ACCUMULATED EXPERIENCE:/)
 
   memory.recordGameStats('m1', { result: 'loss', moves: 40, fallbacks: 1, deviations: 10, evalLossSum: 800, blunders: 3 })
   const prompt = memory.formatLessonsForPrompt({ model: 'm1', color: 'w' })
