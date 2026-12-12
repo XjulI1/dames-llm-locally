@@ -125,3 +125,16 @@ test('vue du plateau et prompts : complets dans les deux langues', () => {
   assert.ok(!systemPrompt('b', '', 'en').includes('Noirs'))
   assert.deepEqual(parseReply('blabla {"move": "32-28"} fin'), { move: '32-28' })
 })
+
+test('tour d\'agent : une génération interrompue par Ollama compte comme réponse illisible', async () => {
+  const state = initialPosition()
+  let n = 0
+  const chat = async () => {
+    if (n++ === 0) { const e = new Error('prediction aborted, token repeat limit reached'); e.status_code = 500; throw e }
+    return JSON.stringify({ move: '32-28', thinking: '', notebook: '' })
+  }
+  const r = await playTurn({ chat, system: '', state, legal: legalMoves(state), history: [], notebook: '', color: 'w' })
+  assert.equal(moveNotation(r.move), '32-28')
+  assert.equal(r.source, 'agent')
+  assert.equal(r.invalid, 1)
+})

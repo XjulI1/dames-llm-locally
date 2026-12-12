@@ -134,7 +134,10 @@ export async function playTurn({
         await new Promise(r => setTimeout(r, 2000))
         continue
       }
-      throw err
+      // Génération interrompue par Ollama (boucle de répétition, sortie dégénérée…) :
+      // c'est une réponse ratée du modèle, comptée comme illisible, pas une panne.
+      if (!(err?.status_code >= 500)) throw err
+      raw = ''
     }
     stats.steps++
     messages.push({ role: 'assistant', content: raw })
