@@ -30,7 +30,7 @@ export function evaluate(state) {
 
   let score = 0
   for (let r = 0; r < 10; r++) {
-    for (let c = (r % 2 === 0 ? 0 : 1); c < 10; c += 2) {
+    for (let c = (r % 2 === 0 ? 1 : 0); c < 10; c += 2) {
       const p = b[r][c]
       if (p === EMPTY) continue
       const onEdge = (c === 0 || c === 9)

@@ -40,25 +40,25 @@ test('voit une victoire immédiate', () => {
 })
 
 test('ne suspend pas un pion : évite la case où il serait pris sans reprise', () => {
-  // Blanc 33 peut aller en 27 (pris par 22 sans compensation) ou en 28 (sûr).
-  const s = parseFEN('W:W33:B22,5')
+  // Blanc 33 peut aller en 29 (pris par 24 sans compensation) ou en 28 (sûr).
+  const s = parseFEN('W:W33:B24,1')
   const ranked = rankMoves(s, legalMoves(s), { depth: 4 })
   assert.equal(ranked[0].notation, '33-28')
-  assert.match(ranked.find(r => r.notation === '33-27').verdict, /mauvais|perdant/)
+  assert.match(ranked.find(r => r.notation === '33-29').verdict, /mauvais|perdant/)
 })
 
 test('voit au-delà de l\'échange : la reprise compte (pas d\'effet d\'horizon)', () => {
-  // 32-27 offre un pion que 23 doit prendre (23x32), puis 37x26 reprend : échange égal.
-  // L'ancienne recherche à 2 demi-coups voyait seulement la perte du pion.
-  const s = parseFEN('W:W32,37,43:B23,3')
+  // 34-29 offre un pion que 23 doit prendre (23x34), puis 39x30 reprend : échange égal.
+  // L'ancienne recherche à 4 demi-coups voyait seulement la perte du pion.
+  const s = parseFEN('W:W34,39,43:B23,3')
   const ranked = rankMoves(s, legalMoves(s), { depth: 4 })
-  const offer = ranked.find(r => r.notation === '32-27')
-  assert.ok(offer, '32-27 est légal')
+  const offer = ranked.find(r => r.notation === '34-29')
+  assert.ok(offer, '34-29 est légal')
   assert.ok(offer.score > -60, `l'échange ne doit pas être vu comme une perte sèche (score ${offer.score})`)
 })
 
 test('détection de menaces', () => {
-  const s = parseFEN('W:W28:B23,5')
+  const s = parseFEN('W:W28:B23,1')
   // Si les Blancs passaient, 23 prendrait 28
   assert.deepEqual(detectThreats(s).targets, [28])
 })

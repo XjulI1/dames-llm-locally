@@ -1,7 +1,7 @@
 // Moteur de dames internationales (10x10, règles FMJD)
 // Représentation : grille 10x10, (r=0 en haut, c=0 à gauche).
-// Cases jouables = cases sombres = (r+c) % 2 === 0.
-// Numérotation FMJD 1-50 : case 1 = (0,0), lecture gauche->droite, haut->bas.
+// Cases jouables = cases sombres = (r+c) % 2 === 1 (a1, en bas à gauche, est jouable).
+// Numérotation FMJD 1-50 : case 1 = (0,1) = b10, case 46 = (9,0) = a1, lecture gauche->droite, haut->bas.
 
 export const EMPTY = '.'
 export const WHITE = 'w'   // pion blanc
@@ -13,7 +13,7 @@ export const isWhite = p => p === WHITE || p === WKING
 export const isBlack = p => p === BLACK || p === BKING
 export const isKing  = p => p === WKING || p === BKING
 export const ownerOf = p => (isWhite(p) ? 'w' : isBlack(p) ? 'b' : null)
-const isDark  = (r, c) => (r + c) % 2 === 0
+const isDark = (r, c) => (r + c) % 2 === 1
 const DIRS = [[-1, -1], [-1, 1], [1, -1], [1, 1]]
 
 // Limites des règles de nulle FMJD
@@ -59,14 +59,14 @@ export function initialPosition() {
 // (r, c) -> numéro FMJD (1..50)
 export function rcToNum(r, c) {
   if (!isDark(r, c)) return null
-  const idx = r % 2 === 0 ? c / 2 : (c - 1) / 2
+  const idx = Math.floor(c / 2)
   return r * 5 + idx + 1
 }
 
 export function numToRc(n) {
   const r = Math.floor((n - 1) / 5)
   const idx = (n - 1) % 5
-  const c = r % 2 === 0 ? idx * 2 : idx * 2 + 1
+  const c = r % 2 === 0 ? idx * 2 + 1 : idx * 2
   return [r, c]
 }
 
@@ -187,7 +187,7 @@ export function legalMoves(state) {
   const quietMoves = []
 
   for (let r = 0; r < 10; r++) {
-    for (let c = (r % 2 === 0 ? 0 : 1); c < 10; c += 2) {
+    for (let c = (r % 2 === 0 ? 1 : 0); c < 10; c += 2) {
       const p = board[r][c]
       if (p === EMPTY || ownerOf(p) !== turn) continue
       const caps = findCaptures(board, r, c, p)
