@@ -17,6 +17,7 @@ const THINK = process.env.THINK === '1'
 // Taille du contexte : un tour tient en ~3 000 tokens ; 8192 laisse de la marge
 // pour les échanges avec l'arbitre sans gonfler la mémoire (16 Go).
 const NUM_CTX = Number(process.env.NUM_CTX) || 8192
+const NUM_PREDICT = Number(process.env.NUM_PREDICT) || 1024   // plafond de longueur de réponse
 
 export const MAX_STEPS = 8
 
@@ -49,7 +50,7 @@ export function ollamaChat({ model, host, signal }) {
   return async (messages, temperature = 0.6) => {
     const res = await client.chat({
       model, messages, format: 'json', think: THINK,
-      options: { temperature, num_ctx: NUM_CTX },
+      options: { temperature, num_ctx: NUM_CTX, num_predict: NUM_PREDICT },
     })
     return res.message?.content ?? ''
   }

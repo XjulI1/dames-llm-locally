@@ -68,7 +68,7 @@ ${TEXT.fr.rules}
 ${memory}
 
 COMMENT JOUER (réponds TOUJOURS par un seul objet JSON) :
-- Pour jouer : {"thinking": "<ton raisonnement>", "move": "<notation>", "notebook": "<ton carnet mis à jour>"}
+- Pour jouer : {"thinking": "<ton raisonnement, 5 phrases au plus>", "move": "<notation>", "notebook": "<ton carnet mis à jour>"}
 - Pour demander la liste de tes coups légaux à l'arbitre : {"action": "legal_moves"}
 Ton carnet (max 400 caractères) est ta mémoire pendant la partie : ton plan, les menaces repérées, les erreurs à ne pas refaire. Tu le relis à chaque coup.
 Si ton coup est illégal, l'arbitre le refuse et t'explique pourquoi ; tu rejoues.`,
@@ -96,7 +96,7 @@ Ton carnet : ${notebook || '(vide)'}
 
     legalMoves: list => `Arbitre — tes coups légaux : ${list}. Choisis-en un et réponds avec {"thinking", "move", "notebook"}.`,
     invalidJson: 'Arbitre — réponse incompréhensible. Réponds par un seul objet JSON : {"thinking", "move", "notebook"} ou {"action": "legal_moves"}.',
-    refused: (move, why) => `Arbitre — coup "${move}" refusé : ${why} Rejoue.`,
+    refused: (move, why) => `Arbitre — coup "${move}" refusé : ${why} Rejoue, ou demande tes coups légaux : {"action": "legal_moves"}.`,
     why: {
       syntax: 'notation invalide (exemples : "32-28" pour un déplacement, "27x16" pour une prise).',
       square: p => `la case ${p.square} n'existe pas (cases de 1 à 50).`,
@@ -170,7 +170,7 @@ ${TEXT.en.rules}
 ${memory}
 
 HOW TO PLAY (ALWAYS reply with a single JSON object):
-- To play: {"thinking": "<your reasoning>", "move": "<notation>", "notebook": "<your updated notebook>"}
+- To play: {"thinking": "<your reasoning, at most 5 sentences>", "move": "<notation>", "notebook": "<your updated notebook>"}
 - To ask the arbiter for your legal moves: {"action": "legal_moves"}
 Your notebook (max 400 characters) is your memory during the game: your plan, threats you spotted, mistakes not to repeat. You reread it every move.
 If your move is illegal, the arbiter rejects it and explains why; you play again.`,
@@ -198,7 +198,7 @@ Your turn. Reply with a JSON object.`,
 
     legalMoves: list => `Arbiter — your legal moves: ${list}. Pick one and reply with {"thinking", "move", "notebook"}.`,
     invalidJson: 'Arbiter — unreadable answer. Reply with a single JSON object: {"thinking", "move", "notebook"} or {"action": "legal_moves"}.',
-    refused: (move, why) => `Arbiter — move "${move}" rejected: ${why} Play again.`,
+    refused: (move, why) => `Arbiter — move "${move}" rejected: ${why} Play again, or ask for your legal moves: {"action": "legal_moves"}.`,
     why: {
       syntax: 'invalid notation (examples: "32-28" for a move, "27x16" for a capture).',
       square: p => `square ${p.square} does not exist (squares 1 to 50).`,
