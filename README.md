@@ -1,117 +1,113 @@
-# Dames LLM — duel de joueurs locaux aguerris
+# Dames LLM — des LLM locaux aux dames internationales
 
-Deux modèles Ollama locaux s'affrontent aux dames internationales (10×10, règles FMJD). Les modèles ne sont plus laissés seuls face au plateau : une couche d'analyse tactique déterministe leur fournit, à chaque coup, les outils qu'ils ne savent pas calculer eux-mêmes — de quoi jouer comme des joueurs expérimentés plutôt que des joueurs du dimanche.
+Des modèles Ollama locaux jouent aux dames internationales (10×10, règles FMJD), entre eux, contre un moteur ou contre vous. Les modèles ne sont pas laissés seuls face au plateau : un moteur alpha-beta leur fournit à chaque coup les calculs qu'ils ne savent pas faire, et une mémoire par modèle leur renvoie leurs erreurs passées. Un mode tournoi mesure ce que chaque joueur vaut réellement.
 
 ## Prérequis
 
-- Node.js 18+ (testé sur 22)
-- Ollama Desktop lancé (API sur `http://127.0.0.1:11434`)
+- Node.js 18+ (testé sur 24)
+- Ollama lancé (API sur `http://127.0.0.1:11434`)
 
 ## Installation
 
 ```bash
-cd dames-llm
 npm install
-ollama pull llama3.2:3b
-ollama pull qwen2.5:3b
+ollama pull qwen2.5:3b      # ou n'importe quel modèle de chat
 ```
 
 ## Lancer
 
-### Mode web
+### Interface web
 
 ```bash
-npm run web
+npm run web          # → http://localhost:3000
 ```
 
-Puis **http://localhost:3000**.
+Choisissez les joueurs de chaque camp dans les listes : les modèles Ollama installés sont détectés automatiquement, et s'y ajoutent **Humain** (vous jouez à la souris), **Moteur seul** (profondeur 2, 4 ou 6) et **Hasard**. Pendant la partie : **Pause**, **Pas à pas** (un coup à la fois), **Arrêter**. Fermer l'onglet interrompt la partie, y compris la requête Ollama en cours.
 
-### Mode terminal
+### Terminal
 
 ```bash
-npm start
+WHITE=qwen2.5:3b BLACK=engine:4 npm start
 ```
 
-### Changer de modèles
+### Tournoi
 
 ```bash
-WHITE_MODEL=llama3.2:3b BLACK_MODEL=qwen2.5:3b npm run web
+npm run tournament -- --players llm:qwen2.5:3b,engine:6,random --games 4
 ```
 
-## Ce qui rend les modèles "expérimentés"
+Toutes rondes, couleurs alternées. À la fin, un tableau par joueur :
 
-### 1. Évaluateur de position déterministe (`evaluator.js`)
+| Colonne | Sens |
+|---|---|
+| V / N / D, Score | victoires, nulles, défaites ; points FMJD (2 / 1 / 0) |
+| Elo± | écart Elo estimé contre le reste du plateau |
+| Fallback | réponses invalides du LLM remplacées par le moteur |
+| Écart moteur | coups non forcés où le joueur n'a pas joué le premier choix de la recherche |
+| Perte/écart | coût moyen d'un écart (100 = 1 pion) |
+| Gaffes/partie | coups coûtant au moins 1 pion |
 
-Chaque position est évaluée par une fonction heuristique : matériel (pion = 100, dame = 320), avancement vers la promotion, contrôle du centre, défense de la dernière rangée, pénalité pour pions collés au bord. C'est le socle — ça donne un score numérique que le LLM peut comparer.
+Les parties sont enregistrées en PDN (`games/tournoi-<date>.pdn`, lisible par tout logiciel de dames, avec `?`/`??` et le coup du moteur en commentaire) et en JSON. Options : `--max-moves`, `--search-ms`, `--no-reflect`, `--no-memory` (pour mesurer l'effet de la mémoire en A/B), `--out`.
 
-### 2. Recherche 1-ply avec minimax
+### Tests
 
-Pour chaque coup légal, le moteur simule : *je joue X, l'adversaire joue sa meilleure réponse, où en est la position ?* Les coups sont classés et étiquetés (`excellent`, `solide`, `discutable`, `mauvais`). Ça suffit à éviter toutes les gaffes type "je suspends un pion gratos".
-
-### 3. Détection de menaces
-
-Avant chaque coup, on calcule : *si je passe mon tour, que prend l'adversaire ?* Les cases des pièces menacées sont signalées dans le prompt, avec la rafle maximale adverse.
-
-### 4. Prompt système enrichi
-
-Le system prompt contient les principes du jeu (prise maximale obligatoire, valeur des dames, importance de la dernière rangée, etc.) et rappelle que le modèle doit raisonner comme un joueur chevronné.
-
-### 5. Chain-of-thought structuré
-
-La réponse attendue est un JSON :
-
-```json
-{
-  "thinking": "raisonnement en 2-4 phrases",
-  "move": "32-28",
-  "confidence": "medium"
-}
+```bash
+npm test
 ```
 
-Le prompt utilisateur présente la position, le matériel, l'évaluation statique, les menaces, les opportunités, et les 5-6 meilleurs coups candidats pré-annotés — le LLM n'a plus qu'à choisir en arbitrant entre les options.
+## Types de joueurs
 
-### 6. Mémoire entre parties (`memory.json`)
+| Spécification | Joueur |
+|---|---|
+| `llm:<modèle>` ou `<modèle>` | LLM Ollama guidé par l'analyse du moteur |
+| `engine` / `engine:N` | moteur alpha-beta seul, profondeur N (défaut 6) |
+| `random` | coup légal au hasard (référence basse) |
+| `human` | vous, dans l'interface web |
 
-À la fin de chaque partie, chaque modèle écrit une leçon actionnable de ~250 caractères. Les 10 dernières leçons du même camp (+ quelques-unes côté adverse) sont réinjectées dans le system prompt des parties suivantes. Désactivable avec `REFLECT=0`.
+Les références `engine` et `random` répondent à la question centrale : **le LLM fait-il mieux ou moins bien que de jouer simplement le premier choix du moteur ?**
 
-### 7. Retry avec feedback + fallback
+## Comment le LLM est guidé
 
-Si le modèle produit un JSON invalide ou un coup absent de la liste légale, on relance avec une température plus haute et l'erreur en contexte. Au bout de 3 échecs, le système joue le coup numéro 1 du ranking (pas un coup aléatoire) et le marque `[fallback]` dans l'interface.
-
-## Ce que tu vois dans l'interface web
-
-- **Plateau** avec surbrillance jaune du dernier coup (départ + arrivée) et contour rouge pointillé des pièces qui viennent d'être capturées
-- **Panneau d'analyse** : phase de jeu, évaluation statique, menaces actives, top 5 des candidats avec leur verdict coloré (vert/bleu/orange/rouge), riposte adverse anticipée
-- **Historique des coups** avec le raisonnement du modèle, son niveau de confiance et le temps de réflexion
-- **Leçons apprises** en bas de page à la fin de chaque partie
+1. **Moteur de règles** (`engine.js`) : règles FMJD complètes. Prise majoritaire, dames volantes, coup turc (les pièces prises ne sont retirées qu'en fin de rafle), promotion seulement en fin de coup, nulles par triple répétition, par 25 coups de dames sans prise et par la règle des finales (art. 6.3 / 6.4). Vérifié par perft sur les valeurs de référence.
+2. **Recherche alpha-beta** (`evaluator.js`) : approfondissement itératif avec un budget de temps (environ 7 demi-coups en 1 s). La prise étant obligatoire, la recherche ne s'arrête jamais au milieu d'un échange (quiescence) : fini l'effet d'horizon « il prend, je reprends ». L'évaluation compte le matériel, l'avancement, le centre, la dernière rangée, le soutien des pions et la mobilité des dames.
+3. **Prompt enrichi** (`agent.js`) : position, menaces, opportunités, et les 6 meilleurs coups avec leur verdict (`excellent`, `solide`, `discutable`, `mauvais`), leur score de son point de vue et la **suite calculée**. Le modèle répond en JSON `{thinking, move, confidence}`, en notation complète (`32x21x30`) ou courte (`32x30`).
+4. **Retry puis fallback** : JSON invalide ou coup illégal → relance avec l'erreur en contexte ; au bout de 3 échecs, le meilleur coup du moteur est joué et marqué `[fallback]`. Les coups forcés sont joués sans interroger le modèle.
+5. **Mémoire par modèle** (`memory.js`, fichier `memory.json`) : en fin de partie, chaque LLM reçoit les **faits mesurés** (ses plus grosses erreurs, le coup que recommandait le moteur, son taux d'écart) et en tire une leçon. Les leçons sont propres à chaque modèle, dédoublonnées (une leçon redite est « renforcée » plutôt que dupliquée) et réinjectées en commençant par les plus renforcées, avec le bilan chiffré du modèle. Désactivable avec `REFLECT=0`.
 
 ## Structure
 
 | Fichier | Rôle |
 |---|---|
-| `engine.js` | Règles FMJD, coups légaux, rendu, notation PDN |
-| `evaluator.js` | Éval de position, minimax 1-ply, détection menaces/opportunités |
-| `agent.js` | Pont Ollama, prompt enrichi, chain-of-thought, réflexion post-partie |
-| `memory.js` | Persistence des leçons entre parties (`memory.json`) |
-| `server.js` | Serveur HTTP + SSE |
-| `index.js` | Mode terminal |
-| `public/index.html` | Interface web |
+| `engine.js` | règles FMJD, coups légaux, nulles, notation, FEN |
+| `evaluator.js` | évaluation, recherche alpha-beta, menaces |
+| `agent.js` | pont Ollama, prompts, réflexion post-partie |
+| `players.js` | types de joueurs (llm, engine, random, human) |
+| `match.js` | boucle de partie commune, statistiques, faits de partie |
+| `memory.js` | leçons et bilans par modèle |
+| `pdn.js` | export PDN |
+| `server.js` | serveur HTTP + SSE |
+| `index.js` | mode terminal |
+| `tournament.js` | tournoi et tableau de résultats |
+| `public/index.html` | interface web |
+| `test/` | tests (`node --test`) |
 
 ## Variables d'environnement
 
-- `WHITE_MODEL`, `BLACK_MODEL` — noms Ollama des modèles
-- `OLLAMA_HOST` — hôte non-défaut (ex. `http://remote:11434`)
-- `PORT` — port du serveur web (défaut 3000)
-- `REFLECT=0` — désactiver la phase de réflexion post-partie
+- `WHITE`, `BLACK` : joueurs par défaut (anciennement `WHITE_MODEL` / `BLACK_MODEL`, toujours acceptés)
+- `OLLAMA_HOST` : hôte Ollama non par défaut
+- `PORT` : port du serveur web (défaut 3000)
+- `SEARCH_MS` : budget de recherche par coup en ms (défaut 1000)
+- `REFLECT=0` : désactive la leçon post-partie
+- `THINK=1` : réactive le mode « thinking » des modèles qui en ont un (qwen3, deepseek-r1…). Il est coupé par défaut, car il peut prendre plusieurs minutes par coup pour un gain nul ici.
+- `MEMORY_FILE` : emplacement du fichier de mémoire (défaut `./memory.json`)
+- `FEN` : position de départ (mode terminal), ex. `W:W31,32,K46:B5,9`
 
 ## Limites honnêtes
 
-Même enrichis, des modèles 3B ne jouent pas à niveau tournoi. Ils évitent maintenant les gaffes évidentes (pièces en prise, rafles ratées) et respectent les principes de base, mais le jeu tactique complexe (coups préparatoires, sacrifices calculés sur 3-4 plis, finales théoriques) reste hors de portée. Passe à des modèles plus grands ou augmente la profondeur de recherche si tu veux plus.
+Le moteur fait l'essentiel du travail tactique : en pratique, la force du LLM dépend surtout de sa discipline à suivre les coups `excellent`. Le tournoi permet de le vérifier, et c'est là que la mémoire (bilan chiffré, erreurs précises) doit faire ses preuves. Le moteur lui-même reste modeste comparé à Scan ou Kingsrow : pas de table de transposition, pas de bibliothèque d'ouvertures, pas de base de finales.
 
-## Pistes pour aller plus loin
+## Pistes
 
-- **Recherche 2-3 plies** : triple le coût CPU mais détecte les tactiques courtes
-- **Opening book FMJD** : les 5-6 premiers coups joués depuis un répertoire connu
-- **Évaluation plus riche** : mobilité des pièces, classique/moderne, structure des pions
-- **Annotation par un vrai moteur** (Scan) en parallèle pour mesurer combien de gaffes on évite
-- **Match-tournoi** : boucle externe qui enchaîne 20-50 parties pour que la mémoire s'épaississe vraiment
+- Table de transposition (hachage Zobrist) pour gagner 1 à 2 demi-coups de profondeur
+- Bibliothèque d'ouvertures FMJD
+- Comparer les annotations à un moteur de référence (Scan, via le protocole Hub)

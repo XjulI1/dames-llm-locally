@@ -1,12 +1,13 @@
 {
   "name": "dames-llm",
   "version": "1.0.0",
-  "description": "Deux agents LLM locaux qui jouent aux dames internationales via Ollama",
+  "description": "Des LLM locaux (Ollama) jouent aux dames internationales, guidés par un moteur alpha-beta",
   "type": "module",
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
     "web": "node server.js",
+    "tournament": "node tournament.js",
     "test": "node --test"
   },
   "dependencies": {
