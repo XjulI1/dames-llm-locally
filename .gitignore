@@ -1,0 +1,5 @@
+node_modules/
+memory.json
+games/
+*.log
+.DS_Store
