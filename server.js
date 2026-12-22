@@ -109,8 +109,7 @@ const server = http.createServer(async (req, res) => {
       const models = await listModels(CONFIG.host)
       json(res, 200, {
         builtin: BUILTIN,
-        // Chaque modèle en français (défaut) et en anglais
-        models: models.flatMap(m => [`llm:${m}`, `llm:${m}@en`]),
+        models: models.map(m => `llm:${m}`),
         defaults: { white: parsePlayerSpec(CONFIG.white).label, black: parsePlayerSpec(CONFIG.black).label },
         ollama: models.length > 0,
       })

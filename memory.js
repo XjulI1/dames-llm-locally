@@ -5,11 +5,12 @@
 //  - Bilan : résultats et coups refusés par l'arbitre (montrés à l'agent), plus les
 //    notes de l'observateur caché (jamais montrées : elles servent à mesurer si
 //    l'agent progresse au fil des parties).
-// `model` est la clé mémoire du joueur : "<modèle>" en français, "<modèle>@en" en anglais.
+// `model` est la clé mémoire du joueur : le nom du modèle.
+// Chaque leçon garde un exemple concret (le coup de la partie dont elle est tirée).
 import fs from 'fs'
 import path from 'path'
 import { fileURLToPath } from 'url'
-import { text } from './prompts.js'
+import { AGENT } from './prompts.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const MAX_PER_MODEL = 30   // leçons conservées par agent
@@ -28,7 +29,6 @@ function load() {
       l.reinforced ??= 1
       l.lastSeen ??= l.ts
       l.model ??= 'inconnu'
-      l.lang ??= 'fr'
     }
     return { version: 3, lessons, stats: data.stats || {} }
   } catch {
@@ -65,7 +65,7 @@ export function similarity(a, b) {
 
 // ===== Leçons =====
 
-export function addLesson({ color, model, result, lesson, lang = 'fr' }) {
+export function addLesson({ color, model, result, lesson, example = null }) {
   const data = load()
   const lessonText = String(lesson).trim().slice(0, 300)
   const now = new Date().toISOString()
@@ -74,11 +74,12 @@ export function addLesson({ color, model, result, lesson, lang = 'fr' }) {
   if (twin) {
     twin.reinforced++
     twin.lastSeen = now
+    twin.example ||= example
     save(data)
     return { added: false, reinforced: twin }
   }
 
-  const entry = { ts: now, lastSeen: now, color, model, lang, result, lesson: lessonText, reinforced: 1 }
+  const entry = { ts: now, lastSeen: now, color, model, result, lesson: lessonText, example, reinforced: 1 }
   data.lessons.push(entry)
 
   // Élagage : on retire d'abord les leçons les moins renforcées puis les plus anciennes
@@ -130,8 +131,8 @@ export function getStats(model) {
 }
 
 // Ce que l'agent relit avant chaque partie
-export function formatMemoryForPrompt({ model, lang = 'fr' }) {
-  const M = text(lang).memory
+export function formatMemoryForPrompt({ model }) {
+  const M = AGENT.memory
   const stats = getStats(model)
   const lessons = lessonsFor(model).slice(0, INJECT)
   const lines = []
@@ -142,7 +143,7 @@ export function formatMemoryForPrompt({ model, lang = 'fr' }) {
   }
   if (lessons.length) {
     lines.push(M.ownHead)
-    for (const l of lessons) lines.push(M.own(l, l.reinforced))
+    for (const l of lessons) lines.push(M.own(l))
   }
   return lines.length ? M.header + '\n' + lines.join('\n') : ''
 }

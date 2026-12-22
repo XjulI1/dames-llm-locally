@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { initialPosition, legalMoves, parseFEN, moveNotation } from '../engine.js'
 import { judgeMove } from '../arbiter.js'
 import { playTurn, observedSince, formatHistory, systemPrompt, parseReply } from '../agent.js'
-import { agentBoard, TEXT } from '../prompts.js'
+import { agentBoard, AGENT, WHY_FR } from '../prompts.js'
 
 const judge = (fen, move) => { const s = parseFEN(fen); return judgeMove(s, move, legalMoves(s)) }
 
@@ -44,12 +44,12 @@ test('arbitre : explique chaque type de refus', () => {
   assert.equal(judge('W:WK46,37:B5', '46-28').code, 'kingPath')
 })
 
-test('les messages de l\'arbitre existent pour chaque code, dans les deux langues', () => {
+test('les messages de l\'arbitre existent pour chaque code : anglais pour l\'agent, français pour l\'affichage', () => {
   const codes = ['syntax', 'square', 'empty', 'enemy', 'mustCaptureOther', 'mustCaptureHere', 'ambiguous',
     'noCapture', 'blocked', 'occupied', 'notDiagonal', 'backward', 'tooFar', 'kingPath']
-  for (const lang of ['fr', 'en']) {
+  for (const [lang, table] of [['en', AGENT.why], ['fr', WHY_FR]]) {
     for (const code of codes) {
-      const w = TEXT[lang].why[code]
+      const w = table[code]
       const msg = typeof w === 'function' ? w({ square: 1, max: 2, from: 1, to: 2, options: ['a', 'b'] }) : w
       assert.ok(typeof msg === 'string' && msg.length > 5, `${lang}.${code}`)
     }
@@ -66,7 +66,7 @@ test('tour d\'agent : outil, coup refusé, puis coup légal ; le carnet est cons
   ])
   const steps = []
   const r = await playTurn({
-    chat, system: systemPrompt('w', '', 'fr'), state, legal, history: [], notebook: '', color: 'w',
+    chat, system: systemPrompt('w', ''), state, legal, history: [], notebook: '', color: 'w',
     onStep: (kind, d) => steps.push([kind, d.reason || '']),
   })
   assert.equal(moveNotation(r.move), '32-28')
@@ -77,16 +77,18 @@ test('tour d\'agent : outil, coup refusé, puis coup légal ; le carnet est cons
   assert.deepEqual(steps.map(s => s[0]), ['tool', 'illegal'])
   // L'agent a bien reçu la liste des coups légaux, puis l'explication du refus
   const last = chat.calls.at(-1)
-  assert.match(last[3].content, /coups légaux : 31-26, 31-27/)
-  assert.match(last[5].content, /refusé : la case 37 est occupée/)
+  assert.match(last[3].content, /your legal moves: 31-26, 31-27/)
+  assert.match(last[5].content, /rejected: square 37 is occupied/)
+  // …et l'interface reçoit le refus en français
+  assert.equal(steps[1][1], 'la case 37 est occupée')
 })
 
 test('tour d\'agent : jamais aucune évaluation ni suggestion du moteur dans ce qu\'il reçoit', async () => {
   const state = initialPosition()
   const chat = scriptedChat([{ move: '32-28', thinking: '', notebook: '' }])
-  await playTurn({ chat, system: systemPrompt('w', '', 'fr'), state, legal: legalMoves(state), history: [], notebook: '', color: 'w' })
+  await playTurn({ chat, system: systemPrompt('w', ''), state, legal: legalMoves(state), history: [], notebook: '', color: 'w' })
   const seen = chat.calls[0].map(m => m.content).join('\n')
-  for (const word of ['score', 'excellent', 'candidat', 'meilleur coup', 'évaluation', 'moteur recommand']) {
+  for (const word of ['score', 'excellent', 'candidate', 'best move', 'evaluation', 'engine recommend']) {
     assert.ok(!seen.toLowerCase().includes(word), `"${word}" ne doit pas apparaître`)
   }
 })
@@ -108,21 +110,19 @@ test('constat depuis le dernier coup : prises subies et réalisées', () => {
     { color: 'w', moveNumber: 5, pdn: '32-28', captured: 0, capturedSquares: [] },
     { color: 'b', moveNumber: 5, pdn: '23x32', captured: 1, capturedSquares: [28] },
   ]
-  assert.match(observedSince(h, 'w', 'fr'), /t'a pris 1 pièce\(s\) \(case\(s\) 28\)/)
-  assert.match(observedSince(h, 'w', 'en'), /captured 1 of your pieces/)
+  assert.match(observedSince(h, 'w'), /captured 1 of your pieces \(square\(s\) 28\)/)
   assert.equal(observedSince([], 'w'), '')
   assert.equal(formatHistory(h), '5. 32-28 23x32')
 })
 
-test('vue du plateau et prompts : complets dans les deux langues', () => {
+test('vue du plateau et prompts : tout en anglais pour l\'agent', () => {
   const s = initialPosition()
-  const fr = agentBoard(s, 'fr')
-  assert.match(fr, /32o/)
-  assert.match(fr, /01x/)
-  assert.match(fr, /Blancs : pions 31, 32/)
-  assert.match(agentBoard(s, 'en'), /White : men 31, 32/)
-  assert.match(systemPrompt('b', '', 'en'), /You play Black/)
-  assert.ok(!systemPrompt('b', '', 'en').includes('Noirs'))
+  const board = agentBoard(s)
+  assert.match(board, /32o/)
+  assert.match(board, /01x/)
+  assert.match(board, /White: men 31, 32/)
+  assert.match(systemPrompt('b', ''), /You play Black/)
+  assert.ok(!/Noirs|Blancs|pion|coup/.test(systemPrompt('b', '') + board), 'aucun français dans ce que lit l\'agent')
   assert.deepEqual(parseReply('blabla {"move": "32-28"} fin'), { move: '32-28' })
 })
 

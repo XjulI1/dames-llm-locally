@@ -7,12 +7,12 @@
 // ni pendant la partie, ni dans leur mémoire.
 import {
   initialPosition, parseFEN, toFEN, legalMoves, applyMove, isGameOver,
-  materialCount, moveNotation, shortNotation, positionKey, rcToNum, isKing,
+  materialCount, moveNotation, shortNotation, positionKey, rcToNum, numToRc, isKing, EMPTY,
 } from './engine.js'
 import { analyzePosition, summarizeAnalysis, WIN } from './evaluator.js'
 import { postGameReflection, formatHistory } from './agent.js'
 import { addLesson, recordGameStats } from './memory.js'
-import { text } from './prompts.js'
+import { AGENT, END_REASON, agentBoard, lessonExample } from './prompts.js'
 
 export const BLUNDER_LOSS = 100   // un coup qui coûte ≥ 1 pion selon l'observateur
 
@@ -57,7 +57,7 @@ export async function playGame({
   emit('init', { white: white.label, black: black.label, fen: fen0 })
   emit('state', { board: state.board, turn: state.turn, moveNumber: state.moveNumber, material: materialCount(state) })
 
-  const abortedStatus = { over: true, winner: null, aborted: true, reason: 'partie interrompue' }
+  const abortedStatus = { over: true, winner: null, aborted: true, reason: 'partie interrompue', code: 'aborted' }
   let status = null
   for (let ply = 0; ply < maxMoves * 2; ply++) {
     if (control) await control.waitTurn(signal)
@@ -110,6 +110,7 @@ export async function playGame({
       player: player.label,
       notation,
       pdn: shortNotation(move, legal),
+      fenBefore: toFEN(state),   // position avant le coup (relecture de fin de partie)
       captured: move.captured.length,
       capturedSquares: move.captured.map(([r, c]) => rcToNum(r, c)),
       promoted,
@@ -140,7 +141,7 @@ export async function playGame({
     })
   }
 
-  status ||= { over: true, winner: null, reason: `arrêt après ${maxMoves} coups` }
+  status ||= { over: true, winner: null, reason: `arrêt après ${maxMoves} coups`, code: 'maxMoves' }
   emit('end', status)
   return { status, history, finalState: state, startFEN: fen0, white: white.label, black: black.label }
 }
@@ -179,30 +180,75 @@ export function sideStats(game, color) {
 }
 
 // Ce qu'un joueur peut constater lui-même en relisant sa partie (aucune note du moteur) :
-// coups après lesquels l'adversaire lui a pris des pièces, coups refusés par l'arbitre.
-export function observableFacts(game, color, lang = 'fr') {
-  const F = text(lang).facts
-  const lines = []
-  const h = game.history
-  for (let i = 0; i < h.length - 1; i++) {
-    if (h[i].color !== color || h[i + 1].captured === 0) continue
-    lines.push(F.blunder({
-      moveNumber: h[i].moveNumber,
-      notation: h[i].pdn,
-      thinking: (h[i].thinking || '').slice(0, 140),
-      reply: h[i + 1].pdn,
-      lost: h[i + 1].captured,
-    }))
+// les coups après lesquels l'adversaire lui a pris des pièces, avec la position
+// d'avant son coup. Les plus coûteux d'abord, `limit` au plus.
+// Ce que l'on voit en rejouant la prise adverse : quelle pièce a sauté, par-dessus
+// quelles pièces, vers quelles cases (vides au moment de la prise).
+// `fen` : position juste avant la prise ; `notation` : chemin complet "13x22x33x24".
+export function captureSteps(fen, notation) {
+  const state = parseFEN(fen)
+  const squares = notation.split('x').map(Number)
+  const [r0, c0] = numToRc(squares[0])
+  const jumper = state.board[r0][c0]
+  const legs = []
+  for (let i = 0; i + 1 < squares.length; i++) {
+    const [ra, ca] = numToRc(squares[i]), [rb, cb] = numToRc(squares[i + 1])
+    const dr = Math.sign(rb - ra), dc = Math.sign(cb - ca)
+    let over = null
+    for (let r = ra + dr, c = ca + dc; r !== rb; r += dr, c += dc) {
+      if (state.board[r][c] !== EMPTY && !(r === r0 && c === c0)) { over = rcToNum(r, c); break }
+    }
+    legs.push({ over, to: squares[i + 1] })
   }
-  const shown = lines.length > 6 ? lines.slice(0, 6) : lines
+  return { from: squares[0], king: isKing(jumper), legs }
+}
+
+export function blunderCases(game, color, limit = 3) {
+  const h = game.history
+  const cases = []
+  for (let i = 0; i < h.length - 1; i++) {
+    if (h[i].color !== color || h[i + 1].captured === 0 || !h[i].fenBefore) continue
+    cases.push({
+      moveNumber: h[i].moveNumber,
+      board: agentBoard(parseFEN(h[i].fenBefore)),
+      move: h[i].notation,
+      thinking: h[i].source === 'agent' ? (h[i].thinking || '').slice(0, 200) : '',
+      reply: h[i + 1].notation,
+      lost: h[i + 1].captured,
+      lostSquares: h[i + 1].capturedSquares.join(', '),
+      // Pièce que l'agent venait de jouer, et déroulé de la prise qui a suivi
+      movedTo: Number(h[i].notation.split(/[-x]/).at(-1)),
+      steps: h[i + 1].fenBefore ? captureSteps(h[i + 1].fenBefore, h[i + 1].notation) : null,
+    })
+  }
+  return cases
+    .map((c, order) => ({ c, order }))
+    .sort((a, b) => b.c.lost - a.c.lost || a.order - b.order)
+    .slice(0, limit)
+    .sort((a, b) => a.order - b.order)
+    .map(x => x.c)
+}
+
+// Prompt complet de relecture, et les cas qu'il contient (pour rattacher les exemples)
+export function reflectionPrompt(game, color, notebook) {
+  const cases = blunderCases(game, color)
   const st = sideStats(game, color)
-  const out = shown.length ? shown : [F.none]
-  if (st.agentTurns > 0) out.push(F.illegal(st.illegal, st.agentTurns))
+  const extra = []
+  if (st.agentTurns > 0) extra.push(AGENT.extra.illegal(st.illegal, st.agentTurns))
   const c = game.finalState.counts
   const us = color === 'w' ? c.wp + c.wk : c.bp + c.bk
   const them = color === 'w' ? c.bp + c.bk : c.wp + c.wk
-  out.push(F.material(us, them))
-  return out.join('\n')
+  extra.push(AGENT.extra.material(us, them))
+  const prompt = AGENT.reflection({
+    color,
+    result: st.result,
+    reason: END_REASON[game.status.code] || game.status.reason,
+    cases: cases.map((k, i) => AGENT.case(i + 1, k)),
+    extra: extra.join('\n'),
+    notebook,
+    moves: formatHistory(game.history, 400),
+  })
+  return { prompt, cases }
 }
 
 // Fin de partie : statistiques + leçons de chaque agent dans sa mémoire
@@ -215,20 +261,13 @@ export async function recordAndReflect(game, { white, black }, { reflect = true,
     recordGameStats(player.memoryKey, stats)
     if (!reflect || signal?.aborted) continue
     emit('reflecting', { color, player: player.label })
-    const lessons = await postGameReflection({
-      chat: player.chat(signal),
-      lang: player.lang,
-      color,
-      result: stats.result,
-      reason: game.status.reason,
-      facts: observableFacts(game, color, player.lang),
-      notebook: player.notebook,
-      moves: formatHistory(game.history, 400),
-      signal,
-    })
-    for (const lesson of lessons) {
-      const saved = addLesson({ color, model: player.memoryKey, lang: player.lang, result: stats.result, lesson })
-      const msg = { color, model: player.label, result: stats.result, lesson, reinforced: saved.added ? 0 : saved.reinforced.reinforced }
+    const { prompt, cases } = reflectionPrompt(game, color, player.notebook)
+    const lessons = await postGameReflection({ chat: player.chat(signal), prompt, signal })
+    for (const { lesson, caseIndex } of lessons) {
+      const k = cases[caseIndex - 1]
+      const example = k ? lessonExample(k) : null
+      const saved = addLesson({ color, model: player.memoryKey, result: stats.result, lesson, example })
+      const msg = { color, model: player.label, result: stats.result, lesson, example, reinforced: saved.added ? 0 : saved.reinforced.reinforced }
       out.push(msg)
       emit('lesson', msg)
     }

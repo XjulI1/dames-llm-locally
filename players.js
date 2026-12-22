@@ -1,5 +1,5 @@
 // Types de joueurs, tous interchangeables dans la boucle de partie :
-//   llm:<modèle>[@en|@fr]  (ou <modèle>) — agent autonome : règles + plateau + carnet + mémoire
+//   llm:<modèle>  (ou <modèle>) — agent autonome : règles + plateau + carnet + mémoire (dialogue en anglais)
 //   engine[:N]             — moteur alpha-beta, profondeur N (défaut 6) : adversaire de référence
 //   random                 — coup légal au hasard (référence basse)
 //   human                  — coups saisis depuis l'interface web
@@ -27,18 +27,9 @@ export function parsePlayerSpec(spec) {
     const depth = eng[1] ? Number(eng[1]) : DEFAULT_DEPTH
     return { kind: 'engine', depth, label: `engine:${depth}` }
   }
-  let model = s.startsWith('llm:') ? s.slice(4) : s
-  const langMatch = model.match(/@(en|fr)$/)
-  const lang = langMatch ? langMatch[1] : 'fr'
-  if (langMatch) model = model.slice(0, -3)
+  const model = s.startsWith('llm:') ? s.slice(4) : s
   if (!model) throw new Error(`joueur invalide : "${spec}"`)
-  return {
-    kind: 'llm', model, lang,
-    // Le suffixe n'apparaît que s'il a été demandé (lisibilité des A/B)
-    label: `llm:${model}${langMatch ? '@' + lang : ''}`,
-    // Clé mémoire : leçons et bilans séparés par langue
-    memoryKey: lang === 'en' ? `${model}@en` : model,
-  }
+  return { kind: 'llm', model, label: `llm:${model}`, memoryKey: model }
 }
 
 // `chatFactory(signal)` remplace l'appel à Ollama (tests, autres fournisseurs)
@@ -85,14 +76,14 @@ export function createPlayer(spec, { host, searchMs = DEFAULT_SEARCH_MS, useMemo
     get notebook() { return notebook },
     startGame({ color }) {
       notebook = ''
-      const memory = useMemory ? formatMemoryForPrompt({ model: p.memoryKey, lang: p.lang }) : ''
-      system = systemPrompt(color, memory, p.lang)
+      const memory = useMemory ? formatMemoryForPrompt({ model: p.memoryKey }) : ''
+      system = systemPrompt(color, memory)
     },
     async choose({ state, legal, color, history, emit, signal }) {
       if (!system) this.startGame({ color })
       const result = await playTurn({
         chat: this.chat(signal),
-        system, lang: p.lang, state, legal, history, notebook, color, signal, host,
+        system, state, legal, history, notebook, color, signal, host,
         onStep: (kind, detail) => emit('agent-step', { color, kind, ...detail }),
       })
       notebook = result.notebook

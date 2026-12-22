@@ -296,21 +296,21 @@ export function applyMove(state, move) {
 export function isGameOver(state, { positionHistory = null, legal = null } = {}) {
   const moves = legal || legalMoves(state)
   if (moves.length === 0) {
-    return { over: true, winner: state.turn === 'w' ? 'b' : 'w', reason: 'pas de coup légal' }
+    return { over: true, winner: state.turn === 'w' ? 'b' : 'w', reason: 'pas de coup légal', code: 'noMoves' }
   }
   if (state.plyNoProgress >= NO_PROGRESS_LIMIT) {
-    return { over: true, winner: null, reason: 'nulle (25 coups de dames sans prise ni coup de pion)' }
+    return { over: true, winner: null, reason: 'nulle (25 coups de dames sans prise ni coup de pion)', code: 'kingMoves' }
   }
   const limit = endgameLimit(state.counts || countPieces(state.board))
   if (limit > 0 && (state.endgamePly || 0) >= limit) {
-    return { over: true, winner: null, reason: `nulle (finale : ${limit / 2} coups sans conclure)` }
+    return { over: true, winner: null, reason: `nulle (finale : ${limit / 2} coups sans conclure)`, code: 'endgame' }
   }
   if (positionHistory && positionHistory.length > 0) {
     const key = positionKey(state)
     let n = 0
     for (const k of positionHistory) if (k === key) n++
     if (n >= REPETITION_LIMIT) {
-      return { over: true, winner: null, reason: 'nulle (triple répétition de position)' }
+      return { over: true, winner: null, reason: 'nulle (triple répétition de position)', code: 'repetition' }
     }
   }
   return { over: false }

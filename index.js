@@ -66,7 +66,8 @@ async function main() {
       case 'lesson': {
         const side = d.color === 'w' ? chalk.green('Blancs') : chalk.red('Noirs')
         const again = d.reinforced ? chalk.gray(` (déjà connue, renforcée ×${d.reinforced})`) : ''
-        console.log(`${side} (${d.result}) : « ${d.lesson} »${again}`)
+        const ex = d.example ? chalk.gray(` — tirée de : ${d.example}`) : ''
+        console.log(`${side} (${d.result}) : « ${d.lesson} »${ex}${again}`)
         break
       }
     }

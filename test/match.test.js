@@ -9,7 +9,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dames-test-'))
 process.env.MEMORY_FILE = path.join(tmp, 'memory.json')
 
 const { createPlayer, parsePlayerSpec } = await import('../players.js')
-const { playGame, sideStats, observableFacts, recordAndReflect, GameControl } = await import('../match.js')
+const { playGame, sideStats, blunderCases, reflectionPrompt, recordAndReflect, GameControl } = await import('../match.js')
 const { gameToPDN } = await import('../pdn.js')
 const { parseArgs, schedule, addToTable, eloDiff, formatTable } = await import('../tournament.js')
 const memory = await import('../memory.js')
@@ -21,17 +21,8 @@ test('parsePlayerSpec', () => {
   assert.deepEqual(parsePlayerSpec('engine'), { kind: 'engine', depth: 6, label: 'engine:6' })
   assert.deepEqual(parsePlayerSpec('engine:3'), { kind: 'engine', depth: 3, label: 'engine:3' })
   assert.deepEqual(parsePlayerSpec('qwen2.5:3b'),
-    { kind: 'llm', model: 'qwen2.5:3b', lang: 'fr', label: 'llm:qwen2.5:3b', memoryKey: 'qwen2.5:3b' })
+    { kind: 'llm', model: 'qwen2.5:3b', label: 'llm:qwen2.5:3b', memoryKey: 'qwen2.5:3b' })
   assert.deepEqual(parsePlayerSpec('llm:qwen2.5:3b'), parsePlayerSpec('qwen2.5:3b'))
-})
-
-test('langue du joueur : suffixes @en / @fr', () => {
-  assert.deepEqual(parsePlayerSpec('llm:gemma3:4b@en'),
-    { kind: 'llm', model: 'gemma3:4b', lang: 'en', label: 'llm:gemma3:4b@en', memoryKey: 'gemma3:4b@en' })
-  const fr = parsePlayerSpec('gemma3:4b@fr')
-  assert.equal(fr.lang, 'fr')
-  assert.equal(fr.label, 'llm:gemma3:4b@fr')
-  assert.equal(fr.memoryKey, 'gemma3:4b', 'le français garde la mémoire historique du modèle')
 })
 
 test('une partie moteur contre hasard se termine et le moteur gagne', async () => {
@@ -104,8 +95,11 @@ function beginnerChat(seen) {
   return () => async messages => {
     seen.push(messages.map(m => m.content).join('\n'))
     const last = messages.at(-1).content
-    if (/leçons CONCRÈTES/.test(last)) return JSON.stringify({ lessons: ['Avant de pousser un pion, vérifier la case derrière lui.'] })
-    const m = last.match(/coups légaux : ([^.]*)\./)
+    if (/Review your game/.test(last)) return JSON.stringify({ lessons: [
+      { case: 1, lesson: 'Before pushing a man, check that the square behind it is not empty.' },
+      { case: null, lesson: 'Avoid putting your king in check.' },
+    ] })
+    const m = last.match(/your legal moves: ([^.]*)\./)
     if (m) return JSON.stringify({ thinking: 'je joue le premier coup', move: m[1].split(', ')[0], notebook: `coup ${seen.length}` })
     return JSON.stringify({ action: 'legal_moves' })
   }
@@ -130,22 +124,28 @@ test('partie complète d\'un agent : carnet, observateur caché, faits observabl
   assert.ok(mine.every(h => h.rank !== null))
   assert.ok(seen.every(t => !/score=|excellent|candidat|recommand/i.test(t)))
   // Le carnet du coup précédent est relu au coup suivant
-  assert.ok(seen.some(t => /Ton carnet : coup \d+/.test(t)))
+  assert.ok(seen.some(t => /Your notebook: coup \d+/.test(t)))
 
   const st = sideStats(game, 'w')
   assert.equal(st.agentTurns, asked.length)
   assert.equal(st.firstTry, asked.length)
   assert.equal(st.toolTurns, asked.length)
 
-  const facts = observableFacts(game, 'w')
-  assert.match(facts, /Matériel final/)
-  assert.ok(!/moteur|observateur|meilleur coup/.test(facts), 'les faits de l\'agent ne contiennent aucune note du moteur')
+  // Relecture : les coups suivis d'une prise adverse, avec la position d'avant le coup
+  const cases = blunderCases(game, 'w')
+  assert.ok(cases.length >= 1 && cases.length <= 3, 'le moteur prend des pièces au débutant')
+  assert.match(cases[0].board, /White: men/)
+  const { prompt } = reflectionPrompt(game, 'w', 'n')
+  assert.match(prompt, /CASE 1 — move \d+\. Position BEFORE your move/)
+  assert.match(prompt, /Final material/)
+  assert.ok(!/score|engine|best move|evaluation/i.test(prompt.replace(/no engine/g, '')), 'aucune note du moteur dans la relecture')
 
   const lessons = await recordAndReflect(game, { white: agent, black: createPlayer('engine:2') })
-  assert.equal(lessons.length, 1)
+  assert.equal(lessons.length, 1, 'la leçon parlant d\'échecs ("check" au sens échecs) est écartée')
+  assert.match(lessons[0].example, /^move \d+: you played \S+, opponent replied \S+x/)
   const mem = memory.formatMemoryForPrompt({ model: 'fake' })
-  assert.match(mem, /Bilan : 1 partie/)
-  assert.match(mem, /vérifier la case derrière/)
+  assert.match(mem, /Record: 1 game/)
+  assert.match(mem, /square behind it is not empty\. \[e\.g\. move \d+/)
   const stats = memory.getStats('fake')
   assert.equal(stats.history.length, 1)
   assert.ok(stats.history[0].bestRate !== null, 'la progression mesurée par l\'observateur est conservée')
@@ -178,8 +178,8 @@ test('tournoi : arguments, calendrier, tableau', () => {
   assert.deepEqual(plan[0], ['a', 'b'])
   assert.deepEqual(plan[1], ['b', 'a'])
 
-  const g = schedule(['a@fr', 'a@en'], 2, 'ref')
-  assert.deepEqual(g, [['a@fr', 'ref'], ['ref', 'a@fr'], ['a@en', 'ref'], ['ref', 'a@en']])
+  const g = schedule(['a', 'b'], 2, 'ref')
+  assert.deepEqual(g, [['a', 'ref'], ['ref', 'a'], ['b', 'ref'], ['ref', 'b']])
   assert.equal(parseArgs(['--players', 'x', '--vs', 'engine:6']).vs, 'engine:6')
 
   assert.equal(eloDiff(2, 1), 798)
@@ -194,26 +194,22 @@ test('tournoi : arguments, calendrier, tableau', () => {
   assert.match(formatTable(table), /x\s+2\s+1\s+1\s+0\s+75%/)
 })
 
-test('mémoire : leçons par agent, dédoublonnage, bilan, langues séparées', () => {
-  const a = memory.addLesson({ model: 'm1', color: 'w', result: 'loss', lesson: 'Ne pas avancer le pion 27 quand la case 22 est attaquée par une rafle.' })
+test('mémoire : leçons par agent, dédoublonnage, bilan, exemple', () => {
+  const a = memory.addLesson({ model: 'm1', color: 'w', result: 'loss', lesson: 'Do not advance a man next to an enemy man when the square behind it is empty.' })
   assert.equal(a.added, true)
-  const b = memory.addLesson({ model: 'm1', color: 'b', result: 'loss', lesson: 'Ne jamais avancer le pion 27 si la case 22 est attaquée par une rafle !' })
+  const b = memory.addLesson({ model: 'm1', color: 'b', result: 'loss', example: 'move 7: you played 32-28, opponent replied 23x32', lesson: 'Never advance a man next to an enemy man if the square behind it is empty!' })
   assert.equal(b.added, false, 'leçon quasi identique : renforcée, pas ajoutée')
   assert.equal(b.reinforced.reinforced, 2)
-  memory.addLesson({ model: 'm2', color: 'b', result: 'win', lesson: 'Échanger quand on a un pion de plus simplifie la finale.' })
-  memory.addLesson({ model: 'm1@en', lang: 'en', color: 'w', result: 'win', lesson: 'Trade pieces when a man ahead.' })
-
+  memory.addLesson({ model: 'm2', color: 'b', result: 'win', lesson: 'Trade pieces when a man ahead.' })
   assert.equal(memory.lessonsFor('m1').length, 1, 'un agent ne voit que ses propres leçons')
-  assert.equal(memory.lessonsFor('m1@en').length, 1)
 
   memory.recordGameStats('m1', { result: 'loss', agentTurns: 40, illegal: 12, fallbacks: 1, moves: 40, best: 10, evalLossSum: 2000, blunders: 3 })
-  const fr = memory.formatMemoryForPrompt({ model: 'm1' })
-  assert.match(fr, /^TA MÉMOIRE/)
-  assert.match(fr, /Bilan : 1 partie\(s\) — 0 victoire\(s\), 0 nulle\(s\), 1 défaite/)
-  assert.match(fr, /30 % des tours/)
-  assert.match(fr, /constatée 2×/)
-  assert.ok(!/gaffe|meilleur|moteur/i.test(fr), 'les notes de l\'observateur ne sont pas montrées')
-  assert.match(memory.formatMemoryForPrompt({ model: 'm1@en', lang: 'en' }), /^YOUR MEMORY/)
+  const mem = memory.formatMemoryForPrompt({ model: 'm1' })
+  assert.match(mem, /^YOUR MEMORY/)
+  assert.match(mem, /Record: 1 game\(s\) — 0 win\(s\), 0 draw\(s\), 1 loss/)
+  assert.match(mem, /30% of turns/)
+  assert.match(mem, /seen 2×\) \[e\.g\. move 7: you played 32-28, opponent replied 23x32\]/)
+  assert.ok(!/blunder|best move|engine/i.test(mem), 'les notes de l\'observateur ne sont pas montrées')
   assert.equal(memory.formatMemoryForPrompt({ model: 'inconnu' }), '')
 })
 
@@ -229,4 +225,11 @@ test('erreurs de connexion Ollama reconnues (pas masquées par un fallback)', as
   assert.equal(isConnectionError(new TypeError('fetch failed')), true)
   assert.equal(isConnectionError(Object.assign(new Error('x'), { cause: { code: 'ECONNREFUSED' } })), true)
   assert.equal(isConnectionError(new Error('model "foo" not found')), false)
+})
+
+test('relecture : déroulé d\'une prise adverse (pièce qui saute, cases d\'arrivée)', async () => {
+  const { captureSteps } = await import('../match.js')
+  // Pion noir en 13, pions blancs en 18, 28, 29 : 13x22x33x24
+  const st = captureSteps('B:W18,28,29:B13', '13x22x33x24')
+  assert.deepEqual(st, { from: 13, king: false, legs: [{ over: 18, to: 22 }, { over: 28, to: 33 }, { over: 29, to: 24 }] })
 })

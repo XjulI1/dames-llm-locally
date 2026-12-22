@@ -9,7 +9,7 @@
 import { Ollama } from 'ollama'
 import { moveNotation } from './engine.js'
 import { judgeMove } from './arbiter.js'
-import { text, agentBoard } from './prompts.js'
+import { AGENT, WHY_FR, explain, isChessy, agentBoard } from './prompts.js'
 
 // Les modèles "thinking" (qwen3, deepseek-r1…) peuvent réfléchir plusieurs minutes
 // par coup : désactivé par défaut (THINK=1 pour l'activer).
@@ -56,8 +56,8 @@ export function ollamaChat({ model, host, signal }) {
   }
 }
 
-export function systemPrompt(color, memoryText = '', lang = 'fr') {
-  return text(lang).system(color, memoryText)
+export function systemPrompt(color, memoryText = '') {
+  return AGENT.system(color, memoryText)
 }
 
 // Historique lisible : "12. 32-28 19-23 13. 38-32 …" (les 24 derniers demi-coups)
@@ -71,8 +71,8 @@ export function formatHistory(history, limit = 24) {
 }
 
 // Ce qu'un joueur constate par lui-même depuis son dernier coup
-export function observedSince(history, color, lang = 'fr') {
-  const O = text(lang).observed
+export function observedSince(history, color) {
+  const O = AGENT.observed
   let mine = -1
   for (let i = history.length - 1; i >= 0; i--) if (history[i].color === color) { mine = i; break }
   if (mine < 0) return ''
@@ -97,10 +97,10 @@ export function parseReply(s) {
 
 // Joue un tour complet. `onStep(kind, detail)` signale chaque échange (pour l'interface).
 export async function playTurn({
-  chat, system, lang = 'fr', state, legal, history, notebook, color,
+  chat, system, state, legal, history, notebook, color,
   maxSteps = MAX_STEPS, onStep = () => {}, signal = null, host = null,
 }) {
-  const T = text(lang)
+  const T = AGENT
   const last = history.at(-1)
   const messages = [
     { role: 'system', content: system },
@@ -109,10 +109,10 @@ export async function playTurn({
       content: T.turn({
         color,
         moveNumber: state.moveNumber,
-        board: agentBoard(state, lang),
+        board: agentBoard(state),
         history: formatHistory(history),
         lastMove: last && last.color !== color ? last.pdn : null,
-        observed: observedSince(history, color, lang),
+        observed: observedSince(history, color),
         notebook,
       }),
     },
@@ -159,8 +159,9 @@ export async function playTurn({
     if (!verdict.ok) {
       stats.illegal++
       stats.illegalReasons.push(verdict.code)
-      const why = typeof T.why[verdict.code] === 'function' ? T.why[verdict.code](verdict) : T.why[verdict.code]
-      onStep('illegal', { move: reply.move, reason: why })
+      const why = explain(T.why, verdict)
+      // L'agent lit l'explication en anglais ; l'interface l'affiche en français
+      onStep('illegal', { move: reply.move, reason: explain(WHY_FR, verdict) })
       messages.push({ role: 'user', content: T.refused(reply.move, why) })
       continue
     }
@@ -183,14 +184,19 @@ export async function playTurn({
   }
 }
 
-// Fin de partie : l'agent relit sa partie et écrit 1 à 3 leçons.
-export async function postGameReflection({ chat, lang = 'fr', color, result, reason, facts, notebook, moves, signal }) {
-  const prompt = text(lang).reflection({ color, result, reason, facts, notebook, moves })
+// Fin de partie : l'agent relit sa partie (prompt construit par match.reflectionPrompt)
+// et écrit 1 à 3 leçons. Renvoie [{ lesson, caseIndex }] ; les leçons hors sujet
+// (vocabulaire des échecs) ou trop courtes sont écartées.
+export async function postGameReflection({ chat, prompt, signal }) {
   try {
     const parsed = parseReply(await chat([{ role: 'user', content: prompt }], 0.5))
-    const list = Array.isArray(parsed?.lessons) ? parsed.lessons
+    const raw = Array.isArray(parsed?.lessons) ? parsed.lessons
       : typeof parsed?.lesson === 'string' ? [parsed.lesson] : []
-    return list.filter(l => typeof l === 'string' && l.trim()).map(l => l.trim().slice(0, 240)).slice(0, 3)
+    return raw
+      .map(l => typeof l === 'string' ? { lesson: l } : { lesson: l?.lesson, caseIndex: Number(l?.case) || null })
+      .filter(l => typeof l.lesson === 'string' && l.lesson.trim().length >= 20 && !isChessy(l.lesson))
+      .map(l => ({ ...l, lesson: l.lesson.trim().slice(0, 240) }))
+      .slice(0, 3)
   } catch (e) {
     if (!signal?.aborted) console.error('réflexion post-partie échouée :', e.message)
     return []

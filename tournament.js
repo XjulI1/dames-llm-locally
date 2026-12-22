@@ -8,7 +8,7 @@
 //   --players a,b,c     joueurs (llm:<modèle> | <modèle> | engine[:N] | random)
 //   --games N           parties par paire (couleurs alternées), défaut 2
 //   --vs JOUEUR         mode « gauntlet » : chaque joueur n'affronte que cette référence
-//                       (ex. A/B de langue : --players llm:m@fr,llm:m@en --vs engine:6)
+//                       (ex. : --players llm:gemma3:4b,llm:qwen3.5:4b --vs random)
 //   --max-moves N       coups max par partie, défaut 150
 //   --search-ms N       budget de recherche par coup en ms, défaut 500
 //   --no-reflect        pas de leçon post-partie

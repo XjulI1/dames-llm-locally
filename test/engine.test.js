@@ -98,7 +98,7 @@ test('parseMove : notation complète ou courte', () => {
 
 test('fin de partie : plus de coup légal', () => {
   const s = parseFEN('B:W28:B')
-  assert.deepEqual(isGameOver(s), { over: true, winner: 'w', reason: 'pas de coup légal' })
+  assert.deepEqual(isGameOver(s), { over: true, winner: 'w', reason: 'pas de coup légal', code: 'noMoves' })
 })
 
 test('nulle par triple répétition', () => {

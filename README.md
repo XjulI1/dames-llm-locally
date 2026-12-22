@@ -19,6 +19,8 @@ Sur un Mac à 16 Go, deux modèles de 3 à 4 milliards de paramètres tiennent e
 
 ## Ce que sait un agent, et rien de plus
 
+Les agents lisent et écrivent **en anglais** : les petits modèles suivent mieux des consignes en anglais. Tout ce qui s'affiche pour vous (interface web, terminal, refus de l'arbitre, tableaux) est en français. Seuls les mots propres aux agents (raisonnement, carnet, leçons) restent en anglais.
+
 | Il reçoit | Il ne reçoit jamais |
 |---|---|
 | les règles FMJD (dans le prompt système) | évaluation, score, coups candidats |
@@ -35,7 +37,9 @@ L'agent répond toujours en JSON :
 - `{"action": "legal_moves"}` : il demande la liste de ses coups légaux à l'arbitre (un **outil** dont il se sert quand il veut) ;
 - `{"thinking": "…", "move": "32-28", "notebook": "…"}` : il joue, en mettant à jour son carnet.
 
-Si le coup est illégal, **l'arbitre le refuse en expliquant pourquoi** (« la prise est obligatoire : ta pièce en 28 doit prendre 1 pièce… », « un pion ne recule pas »…), et l'agent rejoue. Au bout de 8 échanges sans coup légal, l'arbitre joue un coup **au hasard**, jamais un coup de moteur. Le coup est alors marqué `[hasard]`.
+Ses réponses sont plafonnées à 1 024 tokens (`NUM_PREDICT`), et il doit raisonner en 5 phrases au plus.
+
+Si le coup est illégal, **l'arbitre le refuse en expliquant pourquoi** (« capturing is mandatory: your piece on 28 must capture 1 piece… », « a man cannot move backward »…), rappelle qu'il peut demander ses coups légaux, et l'agent rejoue. Au bout de 8 échanges sans coup légal, l'arbitre joue un coup **au hasard**, jamais un coup de moteur. Le coup est alors marqué `[hasard]`.
 
 ### Le carnet
 
@@ -43,9 +47,11 @@ C'est la mémoire de l'agent pendant la partie (400 caractères maximum) : son p
 
 ### La mémoire entre les parties
 
-En fin de partie, l'agent relit sa partie à partir de **ce qu'il a pu observer lui-même** : les coups après lesquels l'adversaire lui a pris des pièces (avec son raisonnement de l'époque), le nombre de coups refusés, le matériel final et son carnet. Il en tire 1 à 3 leçons concrètes.
+En fin de partie, l'agent relit sa partie à partir de **ce qu'il a pu observer lui-même**. On lui remontre ses (au plus) 3 coups les plus coûteux : pour chacun, **la position juste avant son coup**, le coup joué, son raisonnement de l'époque et la prise adverse qui a suivi. Il doit retrouver quelle pièce a sauté, par-dessus quoi, vers quelle case vide, et en tirer **la vérification à faire avant de jouer** la prochaine fois. Il reçoit aussi le nombre de coups refusés, le matériel final et son carnet.
 
-Les leçons sont propres à chaque agent et à chaque langue. Elles sont dédoublonnées : une leçon retrouvée est « constatée 2× » plutôt que recopiée, et les plus confirmées passent en premier. Elles sont relues au début de chaque partie, avec le bilan de l'agent (victoires, nulles, défaites, taux de coups refusés). Le fichier `memory.json` se réinitialise en le supprimant. `REFLECT=0` désactive l'écriture des leçons.
+Il écrit 1 à 3 leçons. Chacune garde **l'exemple concret** dont elle est tirée (« move 12: you played 32-28, opponent replied 23x32 »), relu avec elle. Les leçons hors sujet, par exemple celles qui parlent d'échecs (« checkmate », « queen »…), sont écartées.
+
+Les leçons sont propres à chaque agent. Elles sont dédoublonnées : une leçon retrouvée est « constatée 2× » plutôt que recopiée, et les plus confirmées passent en premier. Elles sont relues au début de chaque partie, avec le bilan de l'agent (victoires, nulles, défaites, taux de coups refusés). Le fichier `memory.json` se réinitialise en le supprimant. `REFLECT=0` désactive l'écriture des leçons.
 
 ### L'observateur caché
 
@@ -59,7 +65,7 @@ Le moteur alpha-beta (`evaluator.js`) n'est plus là pour aider : il **observe**
 npm run web          # → http://localhost:3000
 ```
 
-Choisissez les joueurs de chaque camp : les modèles installés apparaissent comme agents, en français ou en anglais, à côté d'**Humain** (vous jouez à la souris), **Moteur** (profondeur 2, 4 ou 6) et **Hasard**. Boutons **Pause**, **Pas à pas** et **Arrêter**. Fermer l'onglet interrompt la partie, y compris la requête en cours.
+Choisissez les joueurs de chaque camp : les modèles installés apparaissent comme agents, à côté d'**Humain** (vous jouez à la souris), **Moteur** (profondeur 2, 4 ou 6) et **Hasard**. Boutons **Pause**, **Pas à pas** et **Arrêter**. Fermer l'onglet interrompt la partie, y compris la requête en cours.
 
 ### Terminal
 
@@ -73,8 +79,8 @@ WHITE=qwen3.5:4b BLACK=gemma3:4b npm start
 # Toutes rondes
 npm run tournament -- --players llm:qwen3.5:4b,llm:gemma3:4b,random --games 4
 
-# Gauntlet : chaque agent contre la même référence (A/B de langue, par exemple)
-npm run tournament -- --players llm:qwen3.5:4b@fr,llm:qwen3.5:4b@en --vs random --games 6
+# Gauntlet : chaque agent contre la même référence
+npm run tournament -- --players llm:gemma3:4b,llm:qwen3.5:4b --vs random --games 6
 ```
 
 Le tableau de fin donne, par joueur :
@@ -103,8 +109,7 @@ npm test
 
 | Spécification | Joueur |
 |---|---|
-| `llm:<modèle>` ou `<modèle>` | agent autonome, dialogue en français |
-| `llm:<modèle>@en` | le même agent, dialogue en anglais (mémoire séparée) |
+| `llm:<modèle>` ou `<modèle>` | agent autonome |
 | `engine` / `engine:N` | moteur alpha-beta, profondeur N (défaut 6) |
 | `random` | coup légal au hasard |
 | `human` | vous, dans l'interface web |
@@ -116,7 +121,7 @@ npm test
 | `engine.js` | règles FMJD, coups légaux, nulles, notation, FEN |
 | `arbiter.js` | validation des coups proposés et explication des refus |
 | `agent.js` | tour de jeu d'un agent (outil, arbitre, carnet), réflexion de fin de partie |
-| `prompts.js` | tout ce que lisent les agents, en français et en anglais |
+| `prompts.js` | tout ce que lisent les agents (en anglais), et les refus affichés en français |
 | `memory.js` | leçons et bilans par agent, courbe de progression |
 | `evaluator.js` | moteur alpha-beta : observateur caché et adversaire de référence |
 | `players.js` | types de joueurs |
@@ -142,4 +147,4 @@ npm test
 
 ## À quoi s'attendre
 
-Sans aide, un modèle de 4 milliards de paramètres joue en débutant : coups refusés, pièces laissées en prise, rafles non vues. C'est le point de départ. L'intérêt du projet est de mesurer ce que le carnet, la mémoire et la langue changent à ce niveau, partie après partie.
+Sans aide, un modèle de 4 milliards de paramètres joue en débutant : coups refusés, pièces laissées en prise, rafles non vues. C'est le point de départ. L'intérêt du projet est de mesurer ce que le carnet et la mémoire changent à ce niveau, partie après partie.

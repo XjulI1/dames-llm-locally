@@ -266,7 +266,7 @@
 
     <div class="status" id="status">Prêt à démarrer.</div>
 
-    <div class="section-head">Carnets des agents</div>
+    <div class="section-head">Carnets des agents <span class="hint">(écrits par les agents, en anglais)</span></div>
     <div class="notebooks">
       <div class="notebook"><span class="dot b"></span><span id="nb-b">—</span></div>
       <div class="notebook"><span class="dot w"></span><span id="nb-w">—</span></div>
@@ -476,13 +476,15 @@
   function addLesson(msg) {
     let lessonsEl = $('lessons')
     if (!lessonsEl) {
-      lessonsWrap.innerHTML = `<div class="lessons" id="lessons"><strong>Leçons apprises (sauvegardées)</strong></div>`
+      lessonsWrap.innerHTML = `<div class="lessons" id="lessons"><strong>Leçons apprises (sauvegardées, écrites par les agents en anglais)</strong></div>`
       lessonsEl = $('lessons')
     }
     const d = document.createElement('div')
     d.className = 'lesson'
     const again = msg.reinforced ? ` <em>(déjà connue, renforcée ×${msg.reinforced})</em>` : ''
-    d.innerHTML = `<strong>${sideName(msg.color)}</strong> ${escapeHtml(msg.model)} (${msg.result}) : « ${escapeHtml(msg.lesson)} »${again}`
+    const result = { win: 'victoire', loss: 'défaite', draw: 'nulle' }[msg.result] || msg.result
+    const example = msg.example ? ` <em>— tirée de : ${escapeHtml(msg.example)}</em>` : ''
+    d.innerHTML = `<strong>${sideName(msg.color)}</strong> ${escapeHtml(msg.model)} (${result}) : « ${escapeHtml(msg.lesson)} »${example}${again}`
     lessonsEl.appendChild(d)
   }
 
@@ -490,7 +492,7 @@
   const LABELS = { human: 'Humain (vous)', random: 'Hasard (référence)' }
   const labelOf = s => LABELS[s]
     || (s.startsWith('engine:') ? `Moteur seul, profondeur ${s.slice(7)}`
-    : s.replace(/^llm:/, 'Agent · ').replace(/@en$/, ' (en anglais)').replace(/@fr$/, ''))
+    : s.replace(/^llm:/, 'Agent · '))
 
   async function loadPlayers() {
     let data = { builtin: ['human', 'engine:6', 'random'], models: [], defaults: {} }
