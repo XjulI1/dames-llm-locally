@@ -1,7 +1,7 @@
 // L'arbitre : il valide les coups proposés par les agents et, comme un arbitre
 // humain, explique pourquoi un coup est refusé — sans jamais suggérer de coup.
 // Les explications sont des codes + paramètres, mis en mots par prompts.js.
-import { numToRc, rcToNum, ownerOf, isKing, EMPTY, parseMove, moveNotation } from './engine.js'
+import { numToRc, rcToNum, ownerOf, isKing, EMPTY, parseMove, moveNotation, applyMove, legalMoves } from './engine.js'
 
 const pathOf = m => m.path.map(([r, c]) => rcToNum(r, c))
 
@@ -49,4 +49,26 @@ export function judgeMove(state, notation, legal) {
     return { ok: false, code: 'tooFar' }
   }
   return { ok: false, code: 'kingPath', from, to } // dame : une pièce barre la diagonale
+}
+
+// Aperçu d'un coup (outil des agents) : ce que l'adversaire serait OBLIGÉ de prendre
+// si ce coup était joué. C'est l'application des règles (prise obligatoire et
+// majoritaire), comme un joueur qui visualise la réponse : aucune évaluation.
+// Renvoie { ok: false, ...refus } ou { ok: true, captures: [{ notation, squares }], max }
+export function previewMove(state, notation, legal) {
+  const verdict = judgeMove(state, notation, legal)
+  if (!verdict.ok) return verdict
+  const after = applyMove(state, verdict.move)
+  const replies = legalMoves(after).filter(m => m.captured.length > 0)
+  const captures = replies.map(m => ({
+    notation: moveNotation(m),
+    squares: m.captured.map(([r, c]) => rcToNum(r, c)).sort((a, b) => a - b),
+  }))
+  return {
+    ok: true,
+    move: verdict.move,
+    notation: moveNotation(verdict.move),
+    captures,
+    max: captures.length ? captures[0].squares.length : 0,
+  }
 }

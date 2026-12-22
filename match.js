@@ -122,6 +122,8 @@ export async function playGame({
       // Agent : échanges du tour
       steps: result.steps ?? null,
       toolCalls: result.toolCalls ?? 0,
+      previews: result.previews ?? 0,
+      previewed: result.previewed ?? [],   // coups vérifiés avec l'aperçu avant de jouer
       illegal: result.illegal ?? 0,
       invalid: result.invalid ?? 0,
       // Observateur caché
@@ -168,6 +170,9 @@ export function sideStats(game, color) {
     illegal: all.reduce((s, h) => s + h.illegal, 0),
     invalid: all.reduce((s, h) => s + h.invalid, 0),
     toolTurns: all.filter(h => h.toolCalls > 0).length,
+    previewTurns: all.filter(h => h.previews > 0).length,
+    // Coups joués après les avoir vérifiés avec l'aperçu
+    playedPreviewed: all.filter(h => h.previewed?.includes(h.notation)).length,
     firstTry: asked.filter(h => h.illegal === 0 && h.invalid === 0 && h.source !== 'fallback').length,
     agentTime: asked.reduce((s, h) => s + Number(h.time), 0),
     // Observateur caché (coups non forcés)
@@ -216,6 +221,7 @@ export function blunderCases(game, color, limit = 3) {
       reply: h[i + 1].notation,
       lost: h[i + 1].captured,
       lostSquares: h[i + 1].capturedSquares.join(', '),
+      previewed: h[i].steps !== null ? Boolean(h[i].previewed?.includes(h[i].notation)) : null,
       // Pièce que l'agent venait de jouer, et déroulé de la prise qui a suivi
       movedTo: Number(h[i].notation.split(/[-x]/).at(-1)),
       steps: h[i + 1].fenBefore ? captureSteps(h[i + 1].fenBefore, h[i + 1].notation) : null,

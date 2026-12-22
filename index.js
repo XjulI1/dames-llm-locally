@@ -48,6 +48,7 @@ async function main() {
         if (d.kind === 'tool') console.log(chalk.cyan('  ⟳ demande ses coups légaux à l\'arbitre'))
         else if (d.kind === 'illegal') console.log(chalk.yellow(`  ✗ ${d.move} refusé : ${d.reason}`))
         else if (d.kind === 'invalid') console.log(chalk.yellow('  ✗ réponse illisible'))
+        else if (d.kind === 'preview') console.log(chalk.cyan(`  👁 aperçu ${d.move} : ${d.refused ? `impossible (${d.refused})` : d.lost ? `l'adversaire prendrait ${d.lost} pièce(s)` : 'aucune prise adverse'}`))
         break
       case 'move': {
         const tag = d.color === 'w' ? chalk.green('o') : chalk.red('x')

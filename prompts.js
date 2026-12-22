@@ -72,6 +72,7 @@ ${memory}
 HOW TO PLAY (ALWAYS reply with a single JSON object):
 - To play: {"thinking": "<your reasoning, at most 5 sentences>", "move": "<notation>", "notebook": "<your updated notebook>"}
 - To ask the arbiter for your legal moves: {"action": "legal_moves"}
+- To check a move BEFORE playing it: {"action": "preview", "move": "<notation>"}. The arbiter tells you what your opponent would be forced to capture if you played it (the move is not played; up to 4 previews per turn).
 Your notebook (max 400 characters) is your memory during the game: your plan, threats you spotted, mistakes not to repeat. You reread it every move.
 If your move is illegal, the arbiter rejects it and explains why; you play again.`,
 
@@ -86,7 +87,7 @@ ${observed ? `Since your last move: ${observed}` : ''}
 
 Your notebook: ${notebook || '(empty)'}
 
-Your turn. Reply with a JSON object.`,
+Your turn. Reply with a JSON object: play a move, or first use a tool ({"action": "legal_moves"}, or {"action": "preview", "move": "..."} to see what your opponent could capture after it).`,
 
   observed: {
     lostPieces: (n, squares) => `your opponent captured ${n} of your pieces (square(s) ${squares}).`,
@@ -98,6 +99,11 @@ Your turn. Reply with a JSON object.`,
 
   legalMoves: list => `Arbiter — your legal moves: ${list}. Pick one and reply with {"thinking", "move", "notebook"}.`,
   invalidJson: 'Arbiter — unreadable answer. Reply with a single JSON object: {"thinking", "move", "notebook"} or {"action": "legal_moves"}.',
+  preview: (move, p) => p.captures.length === 0
+    ? `Arbiter — preview of ${move} (not played): after it, your opponent would have no capture.`
+    : `Arbiter — preview of ${move} (not played): after it, your opponent would be forced to capture ${p.max} of your pieces: ${p.captures.slice(0, 5).map(c => `${c.notation} (takes ${c.squares.join(', ')})`).join('; ')}${p.captures.length > 5 ? '; …' : ''}.`,
+  previewRefused: (move, why) => `Arbiter — cannot preview "${move}": ${why}`,
+  noMorePreviews: 'Arbiter — no more previews this turn. Play your move now.',
   refused: (move, why) => `Arbiter — move "${move}" rejected: ${why} Play again, or ask for your legal moves: {"action": "legal_moves"}.`,
   why: {
     syntax: 'invalid notation (examples: "32-28" for a move, "27x16" for a capture).',
@@ -122,7 +128,9 @@ Your turn. Reply with a JSON object.`,
   case: (i, c) => `CASE ${i} — move ${c.moveNumber}. Position BEFORE your move:
 ${c.board}
 You played ${c.move}${c.thinking ? ` (your reasoning then: "${c.thinking}")` : ''}.
-Your opponent answered ${c.reply} and captured ${c.lost} of your pieces (square(s) ${c.lostSquares}).${c.steps ? `
+Your opponent answered ${c.reply} and captured ${c.lost} of your pieces (square(s) ${c.lostSquares}).${c.previewed === null ? '' : c.previewed
+    ? ' You HAD checked this move with the preview tool before playing it.'
+    : ' You had NOT checked this move with the preview tool before playing it.'}${c.steps ? `
 What happened: ${captureStory(c)}` : ''}`,
 
   reflection: ({ color, result, reason, cases, extra, notebook, moves }) =>

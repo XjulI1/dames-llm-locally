@@ -35,6 +35,7 @@ Les agents lisent et écrivent **en anglais** : les petits modèles suivent mieu
 L'agent répond toujours en JSON :
 
 - `{"action": "legal_moves"}` : il demande la liste de ses coups légaux à l'arbitre (un **outil** dont il se sert quand il veut) ;
+- `{"action": "preview", "move": "32-28"}` : il **vérifie un coup avant de le jouer**. L'arbitre lui dit ce que l'adversaire serait obligé de prendre après ce coup (« your opponent would be forced to capture 2 of your pieces: 23x32x41 »). C'est l'application des règles, comme un joueur qui visualise la réponse, pas une évaluation. 4 aperçus au plus par tour, sans consommer ses essais ;
 - `{"thinking": "…", "move": "32-28", "notebook": "…"}` : il joue, en mettant à jour son carnet.
 
 Ses réponses sont plafonnées à 1 024 tokens (`NUM_PREDICT`), et il doit raisonner en 5 phrases au plus.
@@ -91,6 +92,7 @@ Le tableau de fin donne, par joueur :
 | 1er essai | tours joués sans aucun refus de l'arbitre |
 | Illégaux/tour | coups refusés par tour : sa maîtrise des règles |
 | Outil | tours où l'agent a demandé ses coups légaux |
+| Aperçu, Vérifié | tours où il a vérifié au moins un coup ; tours où le coup joué avait été vérifié |
 | Hasard | tours où l'arbitre a dû jouer à sa place |
 | s/coup | temps de réflexion moyen |
 | Meilleur coup\*, Perte moy.\*, Gaffes/partie\* | notes de l'observateur caché |

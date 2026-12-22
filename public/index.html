@@ -136,6 +136,7 @@
   .move-row .badge.tool { background: rgba(74,158,255,0.18); color: #7aa8ff; }
   .move-row .badge.illegal { background: rgba(255,157,58,0.18); color: var(--warn); }
   .move-row .refusals { color: var(--warn); font-size: 10px; padding-left: 34px; margin-top: 2px; }
+  .move-row .refusals .pv { color: var(--muted); }
   .move-row .mark.q { color: var(--warn); }
   .move-row .mark.qq { color: var(--bad); }
   .move-row .src { font-size: 10px; color: var(--muted); margin-left: 6px; }
@@ -453,6 +454,7 @@
     const src = SOURCES[msg.source]
       ? `<span class="${msg.source === 'fallback' ? 'fallback' : 'src'}">${SOURCES[msg.source]}</span>` : ''
     const badges = (msg.toolCalls ? `<span class="badge tool">coups légaux demandés</span>` : '') +
+      (msg.previews ? `<span class="badge tool">${msg.previews} aperçu(s)</span>` : '') +
       (msg.illegal ? `<span class="badge illegal">${msg.illegal} refusé(s)</span>` : '')
     row.innerHTML =
       `<div class="head">` +
@@ -462,7 +464,9 @@
         src + badges + best +
         `<span class="t">${msg.time}s</span>` +
       `</div>` +
-      (refusals.length ? `<div class="refusals">${refusals.map(r => `✗ ${escapeHtml(r.move)} : ${escapeHtml(r.reason)}`).join('<br>')}</div>` : '') +
+      (refusals.length ? `<div class="refusals">${refusals.map(r => r.preview
+        ? `<span class="pv">👁 aperçu ${escapeHtml(r.move)} : ${escapeHtml(r.reason)}</span>`
+        : `✗ ${escapeHtml(r.move)} : ${escapeHtml(r.reason)}`).join('<br>')}</div>` : '') +
       (msg.thinking ? `<div class="thought">« ${escapeHtml(msg.thinking)} »</div>` : '')
     refusals = []
     movesEl.appendChild(row)
@@ -578,6 +582,12 @@
           statusEl.className = 'status thinking'
           if (msg.kind === 'tool') statusEl.textContent = `${sideName(msg.color)} demande ses coups légaux à l'arbitre…`
           else if (msg.kind === 'invalid') statusEl.textContent = `${sideName(msg.color)} : réponse illisible, l'arbitre redemande…`
+          else if (msg.kind === 'preview') {
+            const what = msg.refused ? `impossible (${msg.refused})`
+              : msg.lost ? `l'adversaire prendrait ${msg.lost} pièce(s)` : 'aucune prise adverse'
+            refusals.push({ move: msg.move, reason: what, preview: true })
+            statusEl.textContent = `${sideName(msg.color)} vérifie ${msg.move} : ${what}`
+          }
           else if (msg.kind === 'illegal') {
             refusals.push({ move: msg.move, reason: msg.reason })
             statusEl.textContent = `${sideName(msg.color)} : ${msg.move} refusé — ${msg.reason}`

@@ -3,12 +3,14 @@
 //
 // Protocole d'un tour (JSON, compatible avec tous les modèles Ollama) :
 //   {"action": "legal_moves"}                               → l'arbitre donne la liste
+//   {"action": "preview", "move": "32-28"}                  → l'arbitre dit ce que l'adversaire
+//                                                             serait obligé de prendre après ce coup
 //   {"thinking": "...", "move": "32-28", "notebook": "..."} → l'arbitre valide ou refuse
 // Un coup refusé est expliqué ; l'agent rejoue. Au bout de `maxSteps` échanges sans
 // coup légal, l'arbitre joue un coup légal AU HASARD (jamais un coup de moteur).
 import { Ollama } from 'ollama'
 import { moveNotation } from './engine.js'
-import { judgeMove } from './arbiter.js'
+import { judgeMove, previewMove } from './arbiter.js'
 import { AGENT, WHY_FR, explain, isChessy, agentBoard } from './prompts.js'
 
 // Les modèles "thinking" (qwen3, deepseek-r1…) peuvent réfléchir plusieurs minutes
@@ -17,6 +19,7 @@ const THINK = process.env.THINK === '1'
 // Taille du contexte : un tour tient en ~3 000 tokens ; 8192 laisse de la marge
 // pour les échanges avec l'arbitre sans gonfler la mémoire (16 Go).
 const NUM_CTX = Number(process.env.NUM_CTX) || 8192
+const MAX_PREVIEWS = 4   // aperçus par tour (outil « que prendrait l'adversaire ? »)
 const NUM_PREDICT = Number(process.env.NUM_PREDICT) || 1024   // plafond de longueur de réponse
 
 export const MAX_STEPS = 8
@@ -117,7 +120,7 @@ export async function playTurn({
       }),
     },
   ]
-  const stats = { steps: 0, toolCalls: 0, illegal: 0, invalid: 0, illegalReasons: [] }
+  const stats = { steps: 0, toolCalls: 0, previews: 0, previewed: [], illegal: 0, invalid: 0, illegalReasons: [] }
   let connectionFailures = 0
 
   for (let step = 0; step < maxSteps; step++) {
@@ -143,6 +146,26 @@ export async function playTurn({
     messages.push({ role: 'assistant', content: raw })
     const reply = parseReply(raw)
 
+    // Outil « aperçu » : ne consomme pas d'essai, dans la limite de MAX_PREVIEWS
+    if (reply && reply.action === 'preview') {
+      step--
+      if (stats.previews >= MAX_PREVIEWS) {
+        step++   // au-delà de la limite, l'échange compte comme un essai
+        messages.push({ role: 'user', content: T.noMorePreviews })
+        continue
+      }
+      stats.previews++
+      const p = previewMove(state, String(reply.move ?? ''), legal)
+      if (!p.ok) {
+        onStep('preview', { move: String(reply.move ?? ''), refused: explain(WHY_FR, p) })
+        messages.push({ role: 'user', content: T.previewRefused(String(reply.move ?? ''), explain(T.why, p)) })
+        continue
+      }
+      stats.previewed.push(p.notation)
+      onStep('preview', { move: p.notation, lost: p.max })
+      messages.push({ role: 'user', content: T.preview(p.notation, p) })
+      continue
+    }
     if (reply && reply.action === 'legal_moves' && typeof reply.move !== 'string') {
       stats.toolCalls++
       onStep('tool', {})

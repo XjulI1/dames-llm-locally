@@ -72,7 +72,7 @@ export function schedule(players, games, vs = null) {
   return out
 }
 
-const SUMMED = ['turns', 'agentTurns', 'fallbacks', 'illegal', 'invalid', 'toolTurns', 'firstTry', 'agentTime',
+const SUMMED = ['turns', 'agentTurns', 'fallbacks', 'illegal', 'invalid', 'toolTurns', 'previewTurns', 'playedPreviewed', 'firstTry', 'agentTime',
   'moves', 'best', 'deviations', 'evalLossSum', 'blunders']
 
 function emptyRow(label) {
@@ -107,7 +107,7 @@ const pct = (a, b) => b ? `${Math.round(100 * a / b)}%` : '—'
 export function formatTable(table) {
   const rows = Object.values(table).sort((a, b) => b.points / b.games - a.points / a.games)
   const head = ['Joueur', 'Parties', 'V', 'N', 'D', 'Score', 'Elo±',
-    '1er essai', 'Illégaux/tour', 'Outil', 'Hasard', 's/coup',
+    '1er essai', 'Illégaux/tour', 'Outil', 'Aperçu', 'Vérifié', 'Hasard', 's/coup',
     'Meilleur coup*', 'Perte moy.*', 'Gaffes/partie*']
   const body = rows.map(r => {
     const agent = r.agentTurns > 0
@@ -118,6 +118,8 @@ export function formatTable(table) {
       agent ? pct(r.firstTry, r.agentTurns) : '—',
       agent ? (r.illegal / r.agentTurns).toFixed(2) : '—',
       agent ? pct(r.toolTurns, r.agentTurns) : '—',
+      agent ? pct(r.previewTurns, r.agentTurns) : '—',
+      agent ? pct(r.playedPreviewed, r.agentTurns) : '—',
       agent ? pct(r.fallbacks, r.agentTurns) : '—',
       agent ? (r.agentTime / r.agentTurns).toFixed(1) : '—',
       r.moves && !r.label.startsWith('engine') ? pct(r.best, r.moves) : '—',
@@ -140,6 +142,7 @@ export function formatProgress(table) {
     const describe = games => {
       const turns = sum(games, 'agentTurns'), moves = sum(games, 'moves')
       return `illégaux/tour ${turns ? (sum(games, 'illegal') / turns).toFixed(2) : '—'}, ` +
+        `vérifié ${pct(sum(games, 'playedPreviewed'), turns)}, ` +
         `meilleur coup ${pct(sum(games, 'best'), moves)}, ` +
         `gaffes/partie ${(sum(games, 'blunders') / games.length).toFixed(1)}, ` +
         `score ${pct(games.filter(g => g.result === 'win').length * 2 + games.filter(g => g.result === 'draw').length, 2 * games.length)}`
@@ -221,7 +224,8 @@ async function main() {
   console.log(chalk.gray(`
 Score : points FMJD (victoire 2, nulle 1). Elo± : écart estimé contre le reste du plateau.
 Agents — 1er essai : tours joués sans aucun refus de l'arbitre. Illégaux/tour : coups refusés par tour.
-Outil : tours où l'agent a demandé ses coups légaux. Hasard : tours où l'arbitre a dû jouer au hasard.
+Outil : tours où l'agent a demandé ses coups légaux. Aperçu : tours où il a vérifié au moins un coup
+avant de jouer ; Vérifié : tours où le coup joué avait été vérifié. Hasard : l'arbitre a dû jouer au hasard.
 * Notes de l'observateur caché (moteur), jamais montrées aux agents : part des coups égaux au
   meilleur coup, perte moyenne par coup (100 = 1 pion), gaffes (coup coûtant ≥ 1 pion).`))
   const progress = formatProgress(table)

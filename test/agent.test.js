@@ -138,3 +138,47 @@ test('tour d\'agent : une génération interrompue par Ollama compte comme répo
   assert.equal(r.source, 'agent')
   assert.equal(r.invalid, 1)
 })
+
+test('arbitre : aperçu d\'un coup = prises que l\'adversaire serait obligé de faire', async () => {
+  const { previewMove } = await import('../arbiter.js')
+  const s = parseFEN('W:W32,37:B23')
+  const legal = legalMoves(s)
+  const bad = previewMove(s, '32-28', legal)
+  assert.deepEqual(bad.captures, [{ notation: '23x32x41', squares: [28, 37] }])
+  assert.equal(bad.max, 2)
+  assert.deepEqual(previewMove(s, '32-27', legal).captures, [])
+  assert.equal(previewMove(s, '32-37', legal).code, 'occupied')
+})
+
+test('tour d\'agent : aperçus (sans consommer d\'essai), puis coup vérifié', async () => {
+  const state = parseFEN('W:W32,37:B23')
+  const legal = legalMoves(state)
+  const chat = scriptedChat([
+    { action: 'preview', move: '32-28' },
+    { action: 'preview', move: '32-27' },
+    { thinking: '32-27 is safe', move: '32-27', notebook: '' },
+  ])
+  const steps = []
+  const r = await playTurn({ chat, system: '', state, legal, history: [], notebook: '', color: 'w', maxSteps: 1,
+    onStep: (kind, d) => steps.push([kind, d]) })
+  assert.equal(r.source, 'agent', 'les aperçus ne consomment pas les essais')
+  assert.equal(moveNotation(r.move), '32-27')
+  assert.equal(r.previews, 2)
+  assert.deepEqual(r.previewed, ['32-28', '32-27'])
+  const seen = chat.calls.at(-1).map(m => m.content).join('\n')
+  assert.match(seen, /preview of 32-28 \(not played\): after it, your opponent would be forced to capture 2 of your pieces: 23x32x41 \(takes 28, 37\)/)
+  assert.match(seen, /preview of 32-27 \(not played\): after it, your opponent would have no capture/)
+  assert.deepEqual(steps.map(([k, d]) => [k, d.lost]), [['preview', 2], ['preview', 0]])
+})
+
+test('tour d\'agent : aperçus limités à 4 par tour', async () => {
+  const state = initialPosition()
+  const chat = scriptedChat([
+    ...Array(6).fill({ action: 'preview', move: '32-28' }),
+    { move: '32-28', thinking: '', notebook: '' },
+  ])
+  const r = await playTurn({ chat, system: '', state, legal: legalMoves(state), history: [], notebook: '', color: 'w' })
+  assert.equal(r.previews, 4)
+  assert.equal(r.source, 'agent')
+  assert.match(chat.calls.at(-1).map(m => m.content).join('\n'), /no more previews this turn/)
+})

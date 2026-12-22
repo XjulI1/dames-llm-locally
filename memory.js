@@ -154,6 +154,7 @@ export function recordGameStats(model, s) {
     ts: new Date().toISOString(),
     result: s.result,
     illegalPerTurn: s.agentTurns ? +(s.illegal / s.agentTurns).toFixed(2) : null,
+    previewedRate: s.agentTurns ? +((s.playedPreviewed || 0) / s.agentTurns).toFixed(2) : null,
     bestRate: s.moves ? +(s.best / s.moves).toFixed(2) : null,
     blunders: s.blunders ?? null,
     avgLoss: s.moves ? Math.round(s.evalLossSum / s.moves) : null,
