@@ -150,7 +150,7 @@ Reply STRICTLY in JSON: {"lessons": [{"case": <case number or null>, "why_possib
   memory: {
     header: 'YOUR MEMORY (written by you after your previous games):',
     record: s => `Record: ${s.games} game(s) — ${s.wins} win(s), ${s.draws} draw(s), ${s.losses} loss(es).`,
-    illegalRate: pct => `You propose an illegal move in ${pct}% of turns: reread the rules carefully, or ask the arbiter for your legal moves.`,
+    illegalRate: perTurn => `On average the arbiter rejects ${perTurn} of your moves per turn: reread the rules carefully, or ask the arbiter for your legal moves.`,
     ownHead: 'Your lessons (check them before each move):',
     own: (l) => `- ${l.lesson}${l.reinforced > 1 ? ` (seen ${l.reinforced}×)` : ''}${l.example ? ` [e.g. ${l.example}]` : ''}`,
   },

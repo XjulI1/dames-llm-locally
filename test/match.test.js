@@ -207,7 +207,7 @@ test('mémoire : leçons par agent, dédoublonnage, bilan, exemple', () => {
   const mem = memory.formatMemoryForPrompt({ model: 'm1' })
   assert.match(mem, /^YOUR MEMORY/)
   assert.match(mem, /Record: 1 game\(s\) — 0 win\(s\), 0 draw\(s\), 1 loss/)
-  assert.match(mem, /30% of turns/)
+  assert.match(mem, /rejects 0\.3 of your moves per turn/)
   assert.match(mem, /seen 2×\) \[e\.g\. move 7: you played 32-28, opponent replied 23x32\]/)
   assert.ok(!/blunder|best move|engine/i.test(mem), 'les notes de l\'observateur ne sont pas montrées')
   assert.equal(memory.formatMemoryForPrompt({ model: 'inconnu' }), '')
@@ -232,4 +232,29 @@ test('relecture : déroulé d\'une prise adverse (pièce qui saute, cases d\'arr
   // Pion noir en 13, pions blancs en 18, 28, 29 : 13x22x33x24
   const st = captureSteps('B:W18,28,29:B13', '13x22x33x24')
   assert.deepEqual(st, { from: 13, king: false, legs: [{ over: 18, to: 22 }, { over: 28, to: 33 }, { over: 29, to: 24 }] })
+})
+
+test('mémoire : une même idée reformulée est reconnue, les anciens doublons fusionnés', () => {
+  const same = [
+    'Always check for adjacent enemy pieces with an empty square immediately behind them before making a move.',
+    'Before moving, scan the board for potential jump captures – adjacent pieces and an empty square behind.',
+    'Prioritize capturing adjacent pieces with an empty square behind, anticipating jump sequences.',
+  ]
+  assert.ok(memory.similarity(same[0], same[1]) >= 0.6)
+  assert.ok(memory.similarity(same[0], same[2]) >= 0.6)
+  // Idées différentes : restent distinctes
+  assert.ok(memory.similarity(same[0], 'Keep your back row occupied as long as possible to stop enemy kings.') < 0.6)
+  assert.ok(memory.similarity(same[0], 'Look for opportunities to position your pieces to intercept enemy attacks.') < 0.6)
+
+  for (const lesson of same) memory.addLesson({ model: 'm', color: 'w', result: 'loss', lesson })
+  assert.equal(memory.lessonsFor('m').length, 1)
+  assert.equal(memory.lessonsFor('m')[0].reinforced, 3)
+
+  // Mémoire écrite avec l'ancienne comparaison : les doublons sont fusionnés à la lecture
+  const old = same.map((lesson, i) => ({ ts: `2026-01-0${i + 1}T00:00:00Z`, model: 'old', color: 'w', result: 'loss', lesson, reinforced: i + 1 }))
+  fs.writeFileSync(process.env.MEMORY_FILE, JSON.stringify({ lessons: old }))
+  const merged = memory.lessonsFor('old')
+  assert.equal(merged.length, 1)
+  assert.equal(merged[0].reinforced, 6)
+  assert.equal(merged[0].lesson, same[2], 'la formulation la plus confirmée est gardée')
 })

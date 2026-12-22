@@ -51,7 +51,7 @@ En fin de partie, l'agent relit sa partie à partir de **ce qu'il a pu observer 
 
 Il écrit 1 à 3 leçons. Chacune garde **l'exemple concret** dont elle est tirée (« move 12: you played 32-28, opponent replied 23x32 »), relu avec elle. Les leçons hors sujet, par exemple celles qui parlent d'échecs (« checkmate », « queen »…), sont écartées.
 
-Les leçons sont propres à chaque agent. Elles sont dédoublonnées : une leçon retrouvée est « constatée 2× » plutôt que recopiée, et les plus confirmées passent en premier. Elles sont relues au début de chaque partie, avec le bilan de l'agent (victoires, nulles, défaites, taux de coups refusés). Le fichier `memory.json` se réinitialise en le supprimant. `REFLECT=0` désactive l'écriture des leçons.
+Les leçons sont propres à chaque agent. Elles sont dédoublonnées par notions (synonymes ramenés à une même idée : « scan », « look », « check » ; « jump », « capture »…) : une leçon reformulée est « seen 2× » plutôt que recopiée, et les plus confirmées passent en premier. Elles sont relues au début de chaque partie, avec le bilan de l'agent (victoires, nulles, défaites, taux de coups refusés). Le fichier `memory.json` se réinitialise en le supprimant. `REFLECT=0` désactive l'écriture des leçons.
 
 ### L'observateur caché
 

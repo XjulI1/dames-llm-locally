@@ -15,7 +15,7 @@ import { AGENT } from './prompts.js'
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const MAX_PER_MODEL = 30   // leçons conservées par agent
 const INJECT = 10          // leçons injectées dans le prompt
-const SIMILARITY = 0.45    // seuil de Jaccard au-delà duquel deux leçons sont "la même"
+const SIMILARITY = 0.6     // seuil de ressemblance (Dice sur les notions) : au-delà, deux leçons sont "la même"
 
 export function memoryFile() {
   return process.env.MEMORY_FILE || path.join(__dirname, 'memory.json')
@@ -28,9 +28,10 @@ function load() {
     for (const l of lessons) {   // migration des anciens formats
       l.reinforced ??= 1
       l.lastSeen ??= l.ts
+      l.ts ??= l.lastSeen || ''
       l.model ??= 'inconnu'
     }
-    return { version: 3, lessons, stats: data.stats || {} }
+    return { version: 3, lessons: mergeDuplicates(lessons), stats: data.stats || {} }
   } catch {
     return { version: 3, lessons: [], stats: {} }
   }
@@ -41,26 +42,62 @@ function save(data) {
 }
 
 // ===== Similarité des leçons =====
+// Deux leçons sont comparées par les NOTIONS qu'elles contiennent, pas par leurs mots :
+// racine commune (captures/capturing → captur), synonymes ramenés à une notion
+// (scan/look/assess → check, jump → capture, open → empty…), mots creux ignorés
+// (always, prioritize, opportunities…). Score de Dice sur ces notions.
 
-const STOP = new Set(('les des une pour dans avec sans plus mais être avoir faire quand comme cette ' +
-  'tout tous toujours jamais leur leurs elle elles ils sont doit dois peut peux entre vers ' +
-  'pièce pièces pion pions coup coups partie adversaire adverse ' +
-  'the and that this with when your you have from they will must should piece pieces move moves opponent').split(' '))
+const STOP = new Set(('always before after when then than that this with your you have from they will must should make making ' +
+  'move moves moving piece pieces opponent enemy board game prioritize priority look opportunity opportunities potential ' +
+  'immediate immediately directly constantly quickly crucial element important ensure consider create develop seemingly ' +
+  'every each other into onto them their there these those what which while where also just only more most very ' +
+  'can could would may might like any all the for and itself whenever present tactical one way keep try sure good').split(' '))
 
-export function tokens(s) {
-  return new Set(String(s)
-    .toLowerCase()
-    .normalize('NFD').replace(/[̀-ͯ]/g, '')
-    .split(/[^a-z0-9]+/)
-    .filter(w => w.length >= 4 && !STOP.has(w)))
+// Notion canonique, indexée par racine (après stem)
+const CONCEPT = {
+  scan: 'check', look: 'check', asses: 'check', verify: 'check', watch: 'check', examin: 'check', evaluat: 'check', anticipat: 'check',
+  jump: 'capture', captur: 'capture', tak: 'capture',
+  open: 'empty', fre: 'empty', vacant: 'empty', spac: 'square', squar: 'square',
+  next: 'adjacent', adjacent: 'adjacent', neighbour: 'adjacent', neighbor: 'adjacent', touch: 'adjacent',
+  sequenc: 'chain', connect: 'chain', multipl: 'chain', multi: 'chain', rafl: 'chain',
+  threat: 'attack', threaten: 'attack', attack: 'attack',
+  protect: 'defend', guard: 'defend', support: 'defend', cover: 'defend',
+}
+
+const stem = w => w.replace(/ies$/, 'y').replace(/(ing|ed)$/, '').replace(/s$/, '').replace(/e$/, '')
+
+export function concepts(s) {
+  const out = new Set()
+  for (const word of String(s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').split(/[^a-z]+/)) {
+    if (word.length < 3 || STOP.has(word)) continue
+    const st = stem(word)
+    if (st.length < 3 || STOP.has(st)) continue
+    out.add(CONCEPT[st] || st)
+  }
+  return out
 }
 
 export function similarity(a, b) {
-  const A = tokens(a), B = tokens(b)
+  const A = concepts(a), B = concepts(b)
   if (A.size === 0 || B.size === 0) return 0
   let inter = 0
   for (const w of A) if (B.has(w)) inter++
-  return inter / (A.size + B.size - inter)
+  return 2 * inter / (A.size + B.size)
+}
+
+// Fusionne les doublons déjà présents (mémoires écrites avec l'ancienne comparaison).
+// Les leçons les plus confirmées absorbent leurs reformulations ; idempotent.
+export function mergeDuplicates(lessons) {
+  const order = lessons.slice().sort((a, b) => b.reinforced - a.reinforced || a.ts.localeCompare(b.ts))
+  const kept = []
+  for (const l of order) {
+    const twin = kept.find(k => k.model === l.model && similarity(k.lesson, l.lesson) >= SIMILARITY)
+    if (!twin) { kept.push(l); continue }
+    twin.reinforced += l.reinforced
+    if (l.lastSeen > twin.lastSeen) twin.lastSeen = l.lastSeen
+    twin.example ||= l.example
+  }
+  return lessons.filter(l => kept.includes(l))   // ordre d'origine conservé
 }
 
 // ===== Leçons =====
@@ -138,8 +175,9 @@ export function formatMemoryForPrompt({ model }) {
   const lines = []
   if (stats && stats.games > 0) {
     lines.push(M.record(stats))
-    const rate = stats.agentTurns ? Math.round(100 * stats.illegal / stats.agentTurns) : 0
-    if (rate >= 10) lines.push(M.illegalRate(rate))
+    // Coups refusés par tour (peut dépasser 1 : plusieurs refus dans un même tour)
+    const perTurn = stats.agentTurns ? stats.illegal / stats.agentTurns : 0
+    if (perTurn >= 0.1) lines.push(M.illegalRate(perTurn.toFixed(1)))
   }
   if (lessons.length) {
     lines.push(M.ownHead)
