@@ -32,6 +32,13 @@ Les agents lisent et écrivent **en anglais** : les petits modèles suivent mieu
 
 ### Un tour de jeu
 
+Chaque tour se joue en deux temps, comme on l'apprend aux débutants :
+
+1. **Coups envisagés** : l'agent nomme 2 ou 3 coups (`{"thinking": "…", "candidates": ["32-28", "33-29"]}`). Pour chacun, l'arbitre lui dit s'il perdrait des pièces juste après (« 32-28: you would LOSE 2 piece(s) — your opponent could then capture 23x32x41 »). C'est l'application des règles (prises obligatoires de l'adversaire), pas une évaluation : rien ne lui dit quel coup est bon.
+2. **Coup joué** : il choisit librement, parmi ses coups envisagés ou non.
+
+Un coup proposé directement passe d'abord par l'étape 1. `CANDIDATES=0` désactive cette étape, pour comparer.
+
 L'agent répond toujours en JSON :
 
 - `{"action": "legal_moves"}` : il demande la liste de ses coups légaux à l'arbitre (un **outil** dont il se sert quand il veut) ;
@@ -144,6 +151,7 @@ npm test
 - `THINK=1` : active le mode « thinking » des modèles qui en ont un (qwen3, deepseek-r1…). Il peut aider un agent qui doit tout calculer seul, au prix de plusieurs minutes par coup.
 - `NUM_CTX` : taille du contexte envoyée à Ollama (défaut 8192)
 - `NUM_PREDICT` : longueur maximale d'une réponse en tokens (défaut 1024)
+- `CANDIDATES=0` : désactive l'étape « coups envisagés »
 - `MEMORY_FILE` : emplacement de la mémoire (défaut `./memory.json`)
 - `FEN` : position de départ (mode terminal), ex. `W:W31,32,K46:B5,9`
 

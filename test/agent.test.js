@@ -66,7 +66,7 @@ test('tour d\'agent : outil, coup refusé, puis coup légal ; le carnet est cons
   ])
   const steps = []
   const r = await playTurn({
-    chat, system: systemPrompt('w', ''), state, legal, history: [], notebook: '', color: 'w',
+    chat, system: systemPrompt('w', ''), state, legal, history: [], notebook: '', color: 'w', candidates: false,
     onStep: (kind, d) => steps.push([kind, d.reason || '']),
   })
   assert.equal(moveNotation(r.move), '32-28')
@@ -88,7 +88,7 @@ test('tour d\'agent : jamais aucune évaluation ni suggestion du moteur dans ce 
   const chat = scriptedChat([{ move: '32-28', thinking: '', notebook: '' }])
   await playTurn({ chat, system: systemPrompt('w', ''), state, legal: legalMoves(state), history: [], notebook: '', color: 'w' })
   const seen = chat.calls[0].map(m => m.content).join('\n')
-  for (const word of ['score', 'excellent', 'candidate', 'best move', 'evaluation', 'engine recommend']) {
+  for (const word of ['score', 'excellent', 'suggested move', 'best move', 'evaluation', 'engine recommend']) {
     assert.ok(!seen.toLowerCase().includes(word), `"${word}" ne doit pas apparaître`)
   }
 })
@@ -97,7 +97,7 @@ test('tour d\'agent : sans coup légal après N essais, l\'arbitre joue au hasar
   const state = initialPosition()
   const legal = legalMoves(state)
   const chat = scriptedChat(['pas du json', { move: '99-98' }])
-  const r = await playTurn({ chat, system: '', state, legal, history: [], notebook: 'n', color: 'w', maxSteps: 4 })
+  const r = await playTurn({ chat, system: '', state, legal, history: [], notebook: 'n', color: 'w', maxSteps: 4, candidates: false })
   assert.equal(r.source, 'fallback')
   assert.equal(r.invalid, 1)
   assert.equal(r.illegal, 3)
@@ -159,15 +159,15 @@ test('tour d\'agent : aperçus (sans consommer d\'essai), puis coup vérifié', 
     { thinking: '32-27 is safe', move: '32-27', notebook: '' },
   ])
   const steps = []
-  const r = await playTurn({ chat, system: '', state, legal, history: [], notebook: '', color: 'w', maxSteps: 1,
+  const r = await playTurn({ chat, system: '', state, legal, history: [], notebook: '', color: 'w', maxSteps: 1, candidates: false,
     onStep: (kind, d) => steps.push([kind, d]) })
   assert.equal(r.source, 'agent', 'les aperçus ne consomment pas les essais')
   assert.equal(moveNotation(r.move), '32-27')
   assert.equal(r.previews, 2)
   assert.deepEqual(r.previewed, ['32-28', '32-27'])
   const seen = chat.calls.at(-1).map(m => m.content).join('\n')
-  assert.match(seen, /preview of 32-28 \(not played\): after it, your opponent would be forced to capture 2 of your pieces: 23x32x41 \(takes 28, 37\)/)
-  assert.match(seen, /preview of 32-27 \(not played\): after it, your opponent would have no capture/)
+  assert.match(seen, /preview of 32-28 \(not played\): you would LOSE 2 piece\(s\) — your opponent could then capture 23x32x41 \(taking your piece\(s\) on 28, 37\)/)
+  assert.match(seen, /preview of 32-27 \(not played\): you would lose nothing right away/)
   assert.deepEqual(steps.map(([k, d]) => [k, d.lost]), [['preview', 2], ['preview', 0]])
 })
 
@@ -181,4 +181,35 @@ test('tour d\'agent : aperçus limités à 4 par tour', async () => {
   assert.equal(r.previews, 4)
   assert.equal(r.source, 'agent')
   assert.match(chat.calls.at(-1).map(m => m.content).join('\n'), /no more previews this turn/)
+})
+
+test('tour d\'agent : étape 1 « coups envisagés » vérifiés par l\'arbitre, puis coup joué', async () => {
+  const state = parseFEN('W:W32,37:B23')
+  const legal = legalMoves(state)
+  const chat = scriptedChat([
+    { thinking: 'two ideas', candidates: ['32-28', '32-27', '32-37'] },
+    { thinking: '32-28 loses two pieces', move: '32-27', notebook: 'watch 23' },
+  ])
+  const steps = []
+  const r = await playTurn({ chat, system: systemPrompt('w', ''), state, legal, history: [], notebook: '', color: 'w',
+    candidates: true, onStep: (kind, d) => steps.push([kind, d.move, d.lost ?? d.reason]) })
+  assert.equal(moveNotation(r.move), '32-27')
+  assert.equal(r.candidates, 2)
+  assert.equal(r.illegal, 1, 'le coup envisagé illégal est compté')
+  assert.deepEqual(r.previewed, ['32-28', '32-27'])
+  const report = chat.calls[1].at(-1).content
+  assert.match(report, /- 32-28: you would LOSE 2 piece\(s\) — your opponent could then capture 23x32x41 \(taking your piece\(s\) on 28, 37\)/)
+  assert.match(report, /- 32-27: you would lose nothing right away/)
+  assert.match(report, /- 32-37: illegal — square 37 is occupied/)
+  assert.match(report, /Step 2: play your move/)
+  assert.match(chat.calls[0][1].content, /Step 1: reply with the moves you are considering/)
+  assert.deepEqual(steps.map(s => s[0]), ['preview', 'preview', 'illegal'])
+})
+
+test('tour d\'agent : un coup joué directement est d\'abord vérifié comme coup envisagé', async () => {
+  const state = parseFEN('W:W32,37:B23')
+  const chat = scriptedChat([{ thinking: '', move: '32-28', notebook: '' }, { thinking: 'oops', move: '32-27', notebook: '' }])
+  const r = await playTurn({ chat, system: '', state, legal: legalMoves(state), history: [], notebook: '', color: 'w', candidates: true })
+  assert.equal(moveNotation(r.move), '32-27', 'l\'agent a vu la prise adverse et changé d\'avis')
+  assert.match(chat.calls[1].at(-1).content, /- 32-28: you would LOSE 2 piece/)
 })

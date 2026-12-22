@@ -99,8 +99,10 @@ function beginnerChat(seen) {
       { case: 1, lesson: 'Before pushing a man, check that the square behind it is not empty.' },
       { case: null, lesson: 'Avoid putting your king in check.' },
     ] })
+    const c = last.match(/your candidate moves:\n- (\S+):/)
+    if (c) return JSON.stringify({ thinking: 'je joue le premier coup envisagé', move: c[1], notebook: `coup ${seen.length}` })
     const m = last.match(/your legal moves: ([^.]*)\./)
-    if (m) return JSON.stringify({ thinking: 'je joue le premier coup', move: m[1].split(', ')[0], notebook: `coup ${seen.length}` })
+    if (m) return JSON.stringify({ thinking: 'deux idées', candidates: m[1].split(', ').slice(0, 2) })
     return JSON.stringify({ action: 'legal_moves' })
   }
 }
@@ -118,11 +120,12 @@ test('partie complète d\'un agent : carnet, observateur caché, faits observabl
   // Chaque tour non forcé : un appel d'outil puis un coup, carnet mis à jour
   const asked = mine.filter(h => h.steps !== null)
   assert.ok(asked.every(h => h.toolCalls === 1 && h.illegal === 0 && h.source === 'agent'))
+  assert.ok(asked.every(h => h.previewed.includes(h.notation)), 'chaque coup joué a été vérifié à l\'étape 1')
   assert.match(mine.at(-1).notebook, /^coup \d+/)
   assert.ok(events.some(([t, d]) => t === 'agent-step' && d.kind === 'tool'))
   // L'observateur a noté les coups de l'agent… sans que l'agent n'en voie rien
   assert.ok(mine.every(h => h.rank !== null))
-  assert.ok(seen.every(t => !/score=|excellent|candidat|recommand/i.test(t)))
+  assert.ok(seen.every(t => !/score=|excellent|suggested move|recommand/i.test(t)))
   // Le carnet du coup précédent est relu au coup suivant
   assert.ok(seen.some(t => /Your notebook: coup \d+/.test(t)))
 

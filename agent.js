@@ -20,6 +20,9 @@ const THINK = process.env.THINK === '1'
 // pour les échanges avec l'arbitre sans gonfler la mémoire (16 Go).
 const NUM_CTX = Number(process.env.NUM_CTX) || 8192
 const MAX_PREVIEWS = 4   // aperçus par tour (outil « que prendrait l'adversaire ? »)
+const MAX_CANDIDATES = 3 // coups envisagés vérifiés par l'arbitre à l'étape 1
+// Étape « coups envisagés » (CANDIDATES=0 pour la désactiver et comparer)
+const CANDIDATES = process.env.CANDIDATES !== '0'
 const NUM_PREDICT = Number(process.env.NUM_PREDICT) || 1024   // plafond de longueur de réponse
 
 export const MAX_STEPS = 8
@@ -59,8 +62,8 @@ export function ollamaChat({ model, host, signal }) {
   }
 }
 
-export function systemPrompt(color, memoryText = '') {
-  return AGENT.system(color, memoryText)
+export function systemPrompt(color, memoryText = '', candidates = CANDIDATES) {
+  return AGENT.system(color, memoryText, candidates)
 }
 
 // Historique lisible : "12. 32-28 19-23 13. 38-32 …" (les 24 derniers demi-coups)
@@ -101,7 +104,7 @@ export function parseReply(s) {
 // Joue un tour complet. `onStep(kind, detail)` signale chaque échange (pour l'interface).
 export async function playTurn({
   chat, system, state, legal, history, notebook, color,
-  maxSteps = MAX_STEPS, onStep = () => {}, signal = null, host = null,
+  maxSteps = MAX_STEPS, onStep = () => {}, signal = null, host = null, candidates = CANDIDATES,
 }) {
   const T = AGENT
   const last = history.at(-1)
@@ -117,10 +120,13 @@ export async function playTurn({
         lastMove: last && last.color !== color ? last.pdn : null,
         observed: observedSince(history, color),
         notebook,
+        candidates,
       }),
     },
   ]
-  const stats = { steps: 0, toolCalls: 0, previews: 0, previewed: [], illegal: 0, invalid: 0, illegalReasons: [] }
+  // Étape 1 terminée dès qu'au moins un coup envisagé légal a été vérifié
+  let checked = !candidates
+  const stats = { steps: 0, toolCalls: 0, previews: 0, candidates: 0, previewed: [], illegal: 0, invalid: 0, illegalReasons: [] }
   let connectionFailures = 0
 
   for (let step = 0; step < maxSteps; step++) {
@@ -170,6 +176,30 @@ export async function playTurn({
       stats.toolCalls++
       onStep('tool', {})
       messages.push({ role: 'user', content: T.legalMoves(legal.map(moveNotation).join(', ')) })
+      continue
+    }
+    // Étape 1 — coups envisagés : l'arbitre dit, pour chacun, ce que l'adversaire serait
+    // obligé de prendre. Un coup proposé directement est d'abord traité comme envisagé.
+    if (!checked && reply && (Array.isArray(reply.candidates) || typeof reply.move === 'string')) {
+      const list = (Array.isArray(reply.candidates) && reply.candidates.length ? reply.candidates : [reply.move])
+        .filter(c => c != null).map(String).slice(0, MAX_CANDIDATES)
+      const report = []
+      for (const cand of list) {
+        const p = previewMove(state, cand, legal)
+        if (!p.ok) {
+          stats.illegal++
+          stats.illegalReasons.push(p.code)
+          onStep('illegal', { move: cand, reason: explain(WHY_FR, p) })
+          report.push(T.candidateRefused(cand, explain(T.why, p)))
+          continue
+        }
+        stats.candidates++
+        stats.previewed.push(p.notation)
+        onStep('preview', { move: p.notation, lost: p.max, candidate: true })
+        report.push(T.candidateLine(p.notation, p))
+        checked = true
+      }
+      messages.push({ role: 'user', content: checked ? T.candidatesReport(report) : T.noValidCandidate(report) })
       continue
     }
     if (!reply || typeof reply.move !== 'string') {

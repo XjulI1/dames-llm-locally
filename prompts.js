@@ -61,22 +61,29 @@ export const END_REASON = {
   maxMoves: 'game stopped: move limit reached',
 }
 
+const HOW_TO_PLAY_STEPS = `HOW TO PLAY (ALWAYS reply with a single JSON object). Each turn has two steps, like a careful player:
+1. Name the 2 or 3 moves you are considering: {"thinking": "<your reasoning, at most 5 sentences>", "candidates": ["32-28", "33-29"]}. The arbiter tells you, for each one, whether you would lose pieces right after it (what your opponent could capture).
+2. Then play: {"thinking": "<at most 5 sentences>", "move": "<notation>", "notebook": "<your updated notebook>"}. Any legal move is allowed, not only your candidates.
+Tools you may use at any time: {"action": "legal_moves"} for the list of your legal moves; {"action": "preview", "move": "<notation>"} to check one more move (up to 4 per turn).`
+
+const HOW_TO_PLAY_DIRECT = `HOW TO PLAY (ALWAYS reply with a single JSON object):
+- To play: {"thinking": "<your reasoning, at most 5 sentences>", "move": "<notation>", "notebook": "<your updated notebook>"}
+- To ask the arbiter for your legal moves: {"action": "legal_moves"}
+- To check a move BEFORE playing it: {"action": "preview", "move": "<notation>"}. The arbiter tells you whether you would lose pieces right after it (what your opponent could capture) (the move is not played; up to 4 previews per turn).`
+
 export const AGENT = {
-  system: (color, memory) => `You are an international draughts player. You play ${side(color)}.
+  system: (color, memory, candidates = true) => `You are an international draughts player. You play ${side(color)}.
 You have no engine and no help: only the rules, the board and your own thinking, like a human player.
 
 ${RULES}
 
 ${memory}
 
-HOW TO PLAY (ALWAYS reply with a single JSON object):
-- To play: {"thinking": "<your reasoning, at most 5 sentences>", "move": "<notation>", "notebook": "<your updated notebook>"}
-- To ask the arbiter for your legal moves: {"action": "legal_moves"}
-- To check a move BEFORE playing it: {"action": "preview", "move": "<notation>"}. The arbiter tells you what your opponent would be forced to capture if you played it (the move is not played; up to 4 previews per turn).
+${candidates ? HOW_TO_PLAY_STEPS : HOW_TO_PLAY_DIRECT}
 Your notebook (max 400 characters) is your memory during the game: your plan, threats you spotted, mistakes not to repeat. You reread it every move.
 If your move is illegal, the arbiter rejects it and explains why; you play again.`,
 
-  turn: ({ color, moveNumber, board, history, lastMove, observed, notebook }) =>
+  turn: ({ color, moveNumber, board, history, lastMove, observed, notebook, candidates = true }) =>
     `Move ${moveNumber} — ${side(color)} (you) to play.
 
 ${board}
@@ -87,7 +94,9 @@ ${observed ? `Since your last move: ${observed}` : ''}
 
 Your notebook: ${notebook || '(empty)'}
 
-Your turn. Reply with a JSON object: play a move, or first use a tool ({"action": "legal_moves"}, or {"action": "preview", "move": "..."} to see what your opponent could capture after it).`,
+${candidates
+    ? 'Step 1: reply with the moves you are considering: {"thinking": "...", "candidates": ["...", "..."]}.'
+    : 'Your turn. Reply with a JSON object: play a move, or first use a tool ({"action": "legal_moves"}, or {"action": "preview", "move": "..."} to see what your opponent could capture after it).'}`,
 
   observed: {
     lostPieces: (n, squares) => `your opponent captured ${n} of your pieces (square(s) ${squares}).`,
@@ -100,8 +109,14 @@ Your turn. Reply with a JSON object: play a move, or first use a tool ({"action"
   legalMoves: list => `Arbiter — your legal moves: ${list}. Pick one and reply with {"thinking", "move", "notebook"}.`,
   invalidJson: 'Arbiter — unreadable answer. Reply with a single JSON object: {"thinking", "move", "notebook"} or {"action": "legal_moves"}.',
   preview: (move, p) => p.captures.length === 0
-    ? `Arbiter — preview of ${move} (not played): after it, your opponent would have no capture.`
-    : `Arbiter — preview of ${move} (not played): after it, your opponent would be forced to capture ${p.max} of your pieces: ${p.captures.slice(0, 5).map(c => `${c.notation} (takes ${c.squares.join(', ')})`).join('; ')}${p.captures.length > 5 ? '; …' : ''}.`,
+    ? `Arbiter — preview of ${move} (not played): you would lose nothing right away — your opponent would have no capture.`
+    : `Arbiter — preview of ${move} (not played): you would LOSE ${p.max} piece(s) — your opponent could then capture ${p.captures.slice(0, 5).map(c => `${c.notation} (taking your piece(s) on ${c.squares.join(', ')})`).join(' or ')}${p.captures.length > 5 ? ' or …' : ''}.`,
+  candidateLine: (move, p) => p.captures.length === 0
+    ? `- ${move}: you would lose nothing right away — your opponent would have no capture.`
+    : `- ${move}: you would LOSE ${p.max} piece(s) — your opponent could then capture ${p.captures.slice(0, 3).map(c => `${c.notation} (taking your piece(s) on ${c.squares.join(', ')})`).join(' or ')}${p.captures.length > 3 ? ' or …' : ''}.`,
+  candidateRefused: (move, why) => `- ${move}: illegal — ${why}`,
+  candidatesReport: lines => `Arbiter — your candidate moves:\n${lines.join('\n')}\nStep 2: play your move: {"thinking": "...", "move": "<notation>", "notebook": "<your updated notebook>"}.`,
+  noValidCandidate: lines => `Arbiter — none of your candidates is legal:\n${lines.join('\n')}\nName other candidates, or ask for your legal moves: {"action": "legal_moves"}.`,
   previewRefused: (move, why) => `Arbiter — cannot preview "${move}": ${why}`,
   noMorePreviews: 'Arbiter — no more previews this turn. Play your move now.',
   refused: (move, why) => `Arbiter — move "${move}" rejected: ${why} Play again, or ask for your legal moves: {"action": "legal_moves"}.`,
